@@ -1,7 +1,7 @@
 # Maintainer: chelond
 # Build from a local checkout: cd packaging/arch && makepkg -si
 pkgname=tonearm
-pkgver=0.2.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Native music player for local files, Audius and YouTube Music"
 arch=('x86_64' 'aarch64')
