@@ -1,0 +1,256 @@
+import { Theme, Fonts, Icon, Button, ButtonKind, Ru, Caption, Cover, Equalizer, PlayButton } from "theme.slint";
+
+// The printed label and spindle sit at the centre of the same record on both screens.
+export component Vinyl inherits Rectangle {
+    in property <length> diameter;
+    in property <bool> lettering;
+    width: root.diameter;
+    height: self.width;
+    in property <angle> rotation;
+    border-radius: self.width / 2;
+    background: #100d18;
+    drop-shadow-color: #12051ac0;
+    drop-shadow-blur: 20px;
+    drop-shadow-offset-y: 10px;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("record.png");
+        transform-rotation: root.rotation;
+        image-rendering: smooth;
+    }
+    if root.lettering: Text {
+        y: root.diameter * 0.398;
+        text: "TONEARM";
+        letter-spacing: root.diameter * 0.003;
+        font-size: root.diameter * 0.026;
+        font-weight: 700;
+        color: #381a23;
+    }
+    if root.lettering: Text {
+        y: root.diameter * 0.583;
+        text: "33 ⅓";
+        font-family: Fonts.mono;
+        font-size: root.diameter * 0.023;
+        color: #ffddc3;
+    }
+}
+
+export component Discover inherits Rectangle {
+    in property <bool> server;
+    in property <string> server-caption;
+    in property <bool> wave;
+    in property <bool> swapping;
+    in property <bool> discover-more;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> status;
+    in property <bool> playing;
+    in property <bool> loaded;
+    in property <image> artwork;
+    in property <image> backdrop;
+    callback browse();
+    callback play();
+    callback open(bool);
+    callback expand();
+    callback radio();
+    callback lyrics();
+    private property <bool> now: root.title != "";
+    private property <bool> narrow: root.width < 760px;
+    private property <length> inset: root.narrow ? 24px : 36px;
+    height: root.narrow ? 208px : 242px;
+    border-radius: Theme.glass ? 24px : 20px;
+    clip: true;
+    background: Theme.glass
+        ? @linear-gradient(112deg, #1d1645, #502367 36%, #c54479 65%, #ff9771)
+        : @linear-gradient(110deg, #281426, #652037 36%, #e14a35 64%, #ffad68);
+    if root.loaded && root.now: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.backdrop;
+        image-fit: cover;
+        image-rendering: smooth;
+        opacity: 0.84;
+    }
+    Rectangle {
+        background: @linear-gradient(95deg, #100c21a6, #19081d55 43%, #240c1b00 70%);
+    }
+    Image {
+        source: @image-url("grooves.png");
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+        opacity: root.now ? 0.48 : 0.92;
+    }
+    // Animate dimensionless offsets so resizing the window doesn't start a tween.
+    private property <float> hover: scene-hit.has-hover ? 1 : 0;
+    animate hover { duration: 360ms; easing: ease-out; }
+    private property <float> sleeve-in: root.swapping ? 0 : 1;
+    animate sleeve-in { duration: root.swapping ? 0ms : 440ms; easing: ease-out; }
+
+    // A turntable on the first visit, then the current sleeve on top of the vinyl.
+    scene := Rectangle {
+        width: root.now ? root.height * 1.32 : root.narrow ? min(297px, root.width * 0.46) : min(470px, root.width * 0.47);
+        height: root.height;
+        x: root.width - self.width - (root.now ? root.inset : root.narrow ? 0px : 10px);
+        accessible-role: button;
+        accessible-label: root.now ? "Развернуть плеер" : root.wave ? "Включить мою волну" : "Открыть топ недели";
+        accessible-action-default => { root.show-scene(); }
+        record := Vinyl {
+            lettering: !root.now;
+            diameter: root.now ? root.height * 0.79 : min(400px, scene.width * 0.85);
+            x: root.now ? (scene.width - self.width - 10px + root.hover * 10px) * root.sleeve-in
+                : scene.width * 0.025;
+            y: (scene.height - self.height) / 2;
+            rotation: root.now ? 34deg * root.hover - (1 - root.sleeve-in) * 26deg : 0deg;
+            transform-rotation: root.now ? 0deg : 32deg * root.hover;
+        }
+        if !root.now: Image {
+            source: @image-url("stylus.png");
+            width: record.width * 0.436;
+            height: record.width * 0.618;
+            x: record.x + record.width * 0.715;
+            y: (scene.height - self.height) / 2;
+            // Pivot about the bearing in stylus.svg.
+            transform-origin: { x: self.width * 0.675, y: self.height * 0.25 };
+            transform-rotation: root.hover * 13deg;
+        }
+        if root.now: Cover {
+            x: -root.hover * 6px;
+            y: (parent.height - self.height) / 2 - root.hover * 4px + (1 - root.sleeve-in) * 15px;
+            width: root.height * 0.81;
+            height: self.width;
+            radius: 11px;
+            source: root.artwork;
+            loaded: root.loaded;
+            drop-shadow-color: #070311a0;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 7px;
+            Rectangle {
+                border-radius: parent.border-radius;
+                border-width: 1px;
+                border-color: #ffffff3d;
+                background: scene-hit.has-hover ? #100d1755 : transparent;
+                if scene-hit.has-hover: Icon { name: "expand"; size: 32px; ink: #fff; }
+            }
+        }
+        scene-hit := TouchArea { mouse-cursor: pointer; clicked => { root.show-scene(); } }
+    }
+    function show-scene() {
+        if root.now { root.expand(); }
+        else if root.wave { root.play(); }
+        else { root.browse(); }
+    }
+    VerticalLayout {
+        x: root.inset;
+        width: scene.x - root.inset - 12px;
+        height: root.height;
+        alignment: center;
+        spacing: 6px;
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if root.now && root.playing: VerticalLayout { alignment: center; Equalizer { running: true; ink: #ffddc3; } }
+            if !root.now: VerticalLayout { alignment: center; Icon { name: root.wave ? "sparkle" : "disc"; size: 15px; ink: #ffddc3; } }
+            Text {
+                text: root.now ? root.status : root.server ? "ВАШ СЕРВЕР" : root.wave ? "ДЛЯ ВАС" : "AUDIUS   /   ЧАРТ";
+                vertical-alignment: center;
+                color: #ffddc3;
+                font-size: root.now ? 13px : 11px;
+                font-weight: 600;
+                letter-spacing: root.now ? 0px : 1.6px;
+            }
+        }
+        Text {
+            text: root.now ? root.title : root.server ? "Navidrome" : root.wave ? "Моя волна" : "Топ недели";
+            font-family: Fonts.display;
+            font-size: root.narrow ? (root.now ? 37px : 46px) : (root.now ? 46px : 56px);
+            font-weight: 700;
+            color: #fffaf7;
+            overflow: elide;
+            TouchArea { enabled: root.now; mouse-cursor: pointer; clicked => { root.open(false); } }
+        }
+        Text {
+            text: root.now ? root.artist : root.server ? root.server-caption : root.wave ? (root.discover-more ? "Больше треков вне недавней истории" : "Из вашей медиатеки и истории") : "Что слушают на Audius прямо сейчас";
+            color: #ffebe5;
+            font-size: root.now ? 18px : 14px;
+            overflow: elide;
+            TouchArea { enabled: root.now; mouse-cursor: pointer; clicked => { root.open(true); } }
+        }
+        HorizontalLayout {
+            padding-top: 16px;
+            spacing: 10px;
+            alignment: start;
+            if root.now: PlayButton { size: 44px; fill: #fff8f1; ink: #27141f; playing: root.playing; clicked => { root.play(); } }
+            if root.now: VerticalLayout { alignment: center; Button { on-photo: true; text: "Радио"; icon: "radio"; clicked => { root.radio(); } } }
+            if root.now: VerticalLayout { alignment: center; Button { on-photo: true; text: "Текст"; icon: "lyrics"; clicked => { root.lyrics(); } } }
+            if !root.now: Rectangle {
+                height: 42px;
+                width: root.narrow ? 123px : 142px;
+                border-radius: 21px;
+                accessible-role: button;
+                accessible-label: "Слушать";
+                accessible-action-default => { root.play(); }
+                background: play-touch.pressed ? #ffbb95 : play-touch.has-hover ? #ffffff : #fff6eb;
+                animate background { duration: Theme.fast; }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 7px;
+                    VerticalLayout { alignment: center; Icon { name: "play"; size: 18px; ink: #281322; } }
+                    Text { text: "Слушать"; font-weight: 600; color: #281322; vertical-alignment: center; }
+                }
+                play-touch := TouchArea { mouse-cursor: pointer; clicked => { root.play(); } }
+            }
+            if !root.now: VerticalLayout {
+                alignment: center;
+                Button {
+                    on-photo: true;
+                    icon: root.wave ? (root.discover-more ? "check" : "") : "forward";
+                    text: root.wave ? "Больше нового" : "Все треки";
+                    clicked => { root.browse(); }
+                }
+            }
+        }
+    }
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.glass ? Theme.bevel : #ffffff1c;
+        border-radius: root.border-radius;
+    }
+}
+
+export component ImportPanel inherits Rectangle {
+    in property <int> count;
+    in property <bool> extra-formats;
+    in property <bool> scanning;
+    in property <int> skipped;
+    callback folder();
+    callback files();
+    callback manual();
+    callback refresh();
+    border-radius: Theme.glass ? 22px : 16px;
+    background: @linear-gradient(112deg, Theme.accent.with-alpha(0.13) 0%, (Theme.glass ? Theme.film : Theme.card) 92%);
+    border-width: 1px;
+    border-color: Theme.glass ? Theme.bevel : Theme.line;
+    height: 176px;
+    VerticalLayout {
+        padding: 22px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout { alignment: center; Icon { name: "folder"; size: 22px; ink: Theme.accent; } }
+            Text { text: root.scanning ? "Читаем файлы…" : "На компьютере"; font-family: Fonts.display; font-weight: 700; font-size: 22px; color: Theme.text-1; vertical-alignment: center; horizontal-stretch: 1; }
+            Caption { text: Ru.tracks(root.count) + (root.skipped > 0 ? "  ·  Пропущено " + root.skipped : ""); vertical-alignment: center; }
+        }
+        Text { text: "Перетащите сюда файлы или папки с музыкой. MP3, FLAC, Ogg Vorbis" + (root.extra-formats ? ", WAV, M4A, AAC, Opus, AIFF." : "."); color: Theme.text-2; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            padding-top: 8px;
+            Button { kind: ButtonKind.primary; text: "Добавить папку"; icon: "plus"; clicked => { root.folder(); } }
+            Button { text: "Файлы"; icon: "music"; clicked => { root.files(); } }
+            Button { text: "Путь"; kind: ButtonKind.ghost; clicked => { root.manual(); } }
+            Button { text: "Обновить"; icon: "refresh"; kind: ButtonKind.ghost; clicked => { root.refresh(); } }
+        }
+    }
+}

@@ -7,8 +7,11 @@ mod internal;
 pub mod lyrics;
 mod metadata;
 pub mod model;
+mod transfer;
 pub mod webapi;
 mod webtoken;
+pub(crate) use transfer::import_spotify;
+pub use transfer::recording;
 
 use std::time::Duration;
 
@@ -29,6 +32,7 @@ const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryCommand {
+    Catalog(crate::catalog::Action),
     /// Reload sidebar and home.
     Refresh,
     Open(PageRequest),
@@ -63,6 +67,37 @@ pub enum LibraryCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryEvent {
+    Catalog(crate::catalog::Status),
+    ServerStatus(crate::catalog::Status),
+    SourcePlaylists(Vec<PlaylistSummary>),
+    ImportFinished(Result<String, String>),
+    Pins(Vec<Tile>),
+    Wave {
+        id: u64,
+        refill: bool,
+        tracks: Vec<TrackItem>,
+    },
+    PlaySelection(Vec<TrackItem>),
+    LocalCollections {
+        albums: Vec<Tile>,
+        artists: Vec<Tile>,
+    },
+    Everywhere(crate::catalog::everywhere::Overview),
+    MusicSearch {
+        query: String,
+        result: Result<SearchResults, String>,
+    },
+    LocalSearch {
+        query: String,
+        kind: Option<SearchKind>,
+        offset: u32,
+        results: SearchResults,
+    },
+    PlaylistChanged {
+        uri: String,
+        message: String,
+        deleted: bool,
+    },
     Playlists(Vec<PlaylistSummary>),
     LikedCount(u32),
     Home(Vec<Tile>),

@@ -15,6 +15,10 @@ librespot-metadata.workspace = true
 librespot-playback.workspace = true
 rand.workspace = true
 cpal.workspace = true
+rodio = { version = "0.21", default-features = false, features = ["playback", "mp3", "flac", "vorbis"] }
+tonearm-core.workspace = true
+tempfile = "3"
+url = "2"
 # Soloist engine: WebSocket control, download, ZeroConf sign-in (same crypto crates as librespot).
 tokio = { workspace = true, features = ["process", "io-util", "net"] }
 serde.workspace = true
@@ -40,6 +44,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 
 [dev-dependencies]
+http = "1"
 tokio = { workspace = true, features = ["test-util"] }
 librespot-protocol.workspace = true
 

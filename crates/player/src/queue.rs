@@ -8,21 +8,41 @@ use rand::seq::SliceRandom;
 
 use crate::RepeatMode;
 
-/// A track as the queue panel shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Immutable metadata shared between the player, UI and resume snapshots.
+/// Shuffling changes the index order, never these records.
+pub type QueueContext = std::sync::Arc<[QueueItem]>;
+
+/// Stable identifiers and display data only. Temporary streams stay in the decoder.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct QueueItem {
-    /// `spotify:track:…` or `spotify:episode:…`
     pub uri: String,
     pub title: String,
     pub artists: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_uri: Option<String>,
     pub duration_ms: u32,
     /// Album cover, so the player bar can show it the moment the track is picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
+}
+
+/// Actual play order of a bounded wave, including the current position.
+/// A URI alone cannot identify the current occurrence in a small library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaveCursor {
+    pub id: u64,
+    pub items: QueueContext,
+    pub index: usize,
 }
 
 /// What the UI shows about the queue.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QueueSnapshot {
+    pub wave: Option<WaveCursor>,
     /// "Ночные маршруты", "Поиск: ночь"…
     pub context_name: String,
     /// The hand-queued tracks first, then the rest of the context.
@@ -35,7 +55,7 @@ pub struct QueueSnapshot {
 
 #[derive(Debug, Default)]
 pub struct Queue {
-    context: Vec<QueueItem>,
+    context: QueueContext,
     context_name: String,
     /// Play order: indices into `context` (identity, or shuffled).
     order: Vec<usize>,
@@ -50,13 +70,13 @@ pub struct Queue {
 
 impl Queue {
     /// Starts a new context at `start`. Hand-queued tracks are kept.
-    pub fn set_context(&mut self, items: Vec<QueueItem>, start: usize, name: String) {
-        self.set_context_with(items, start, name, &mut rand::rng());
+    pub fn set_context(&mut self, items: impl Into<QueueContext>, start: usize, name: String) {
+        self.set_context_with(items.into(), start, name, &mut rand::rng());
     }
 
     fn set_context_with(
         &mut self,
-        items: Vec<QueueItem>,
+        items: QueueContext,
         start: usize,
         name: String,
         rng: &mut impl Rng,
@@ -72,15 +92,76 @@ impl Queue {
         }
     }
 
+    /// Extend only the exact context which started playback. Preserve the
+    /// current song, skips, manual queue, and changes made during loading.
+    pub(crate) fn extend_context(&mut self, previous: &QueueContext, items: QueueContext) {
+        if !std::sync::Arc::ptr_eq(previous, &self.context)
+            || items.len() <= previous.len()
+            || !items.starts_with(previous)
+        {
+            return;
+        }
+        let first = self.order.len();
+        self.order.extend(previous.len()..items.len());
+        self.context = items;
+        if self.shuffle {
+            self.order[first..].shuffle(&mut rand::rng());
+        }
+    }
+
+    pub(crate) fn wave_cursor(&self, id: u64) -> Option<WaveCursor> {
+        Some(WaveCursor {
+            id,
+            index: self.pos?,
+            items: self
+                .order
+                .iter()
+                .map(|&i| self.context[i].clone())
+                .collect(),
+        })
+    }
+
+    /// Retain the last few songs for Previous and the exact unplayed tail,
+    /// including user edits. The manual queue lives outside this window.
+    pub(crate) fn append_wave(&mut self, mut batch: Vec<QueueItem>) {
+        let Some(pos) = self.pos else { return };
+        if batch.is_empty() {
+            return;
+        }
+        let first = pos.saturating_sub(8);
+        let mut window = self.order[first..]
+            .iter()
+            .map(|&i| self.context[i].clone())
+            .collect::<Vec<_>>();
+        let current = pos - first;
+        // A tiny library needs at least four upcoming entries, or the next
+        // snapshot would immediately trigger another background request.
+        if self.shuffle {
+            batch.shuffle(&mut rand::rng());
+        }
+        if let Some(last) = window.last()
+            && let Some(i) = batch.iter().position(|t| t.uri != last.uri)
+        {
+            batch.rotate_left(i);
+        }
+        let count = batch
+            .len()
+            .max(5usize.saturating_sub(window.len() - current));
+        window.extend(batch.iter().cycle().take(count).cloned());
+        self.context = window.into();
+        self.order = (0..self.context.len()).collect();
+        self.pos = Some(current);
+    }
+
     /// Shuffled order keeps the current track first, so turning shuffle on never skips it.
     fn reshuffle(&mut self, rng: &mut impl Rng) {
-        let current = self.pos.map(|p| self.order[p]);
-        let mut rest: Vec<usize> = (0..self.context.len())
-            .filter(|i| Some(*i) != current)
-            .collect();
-        rest.shuffle(rng);
-        self.order = current.into_iter().chain(rest).collect();
-        self.pos = current.map(|_| 0);
+        if let Some(p) = self.pos {
+            self.order.swap(0, p);
+            self.order[1..].shuffle(rng);
+            self.pos = Some(0);
+        } else {
+            self.order.shuffle(rng);
+        }
     }
 
     #[must_use]
@@ -238,8 +319,8 @@ impl Queue {
             self.reshuffle(rng);
         } else {
             let current = self.pos.map(|p| self.order[p]);
-            self.order = (0..self.context.len()).collect();
-            self.pos = current;
+            self.order.sort_unstable();
+            self.pos = current.and_then(|id| self.order.binary_search(&id).ok());
         }
     }
 
@@ -270,6 +351,7 @@ impl Queue {
                 .map(|&i| self.context[i].clone()),
         );
         QueueSnapshot {
+            wave: None,
             context_name: self.context_name.clone(),
             upcoming,
             manual,
@@ -284,6 +366,47 @@ mod tests {
     use super::*;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
+
+    #[test]
+    fn rolling_wave_preserves_manual_queue_edits_and_bounds_history() {
+        let mut q = Queue::default();
+        q.set_context(items(40), 36, "wave".into());
+        q.move_upcoming(2, 0);
+        q.remove_upcoming(1);
+        q.add_next(QueueItem {
+            uri: "manual".into(),
+            ..Default::default()
+        });
+        let before = q.snapshot(100);
+        q.append_wave(items(40));
+        let after = q.snapshot(100);
+        assert!(after.upcoming.starts_with(&before.upcoming));
+        assert_eq!(uri(q.current().cloned()), "36");
+        assert_eq!(uri(q.next(false)), "manual");
+        assert_eq!(uri(q.next(false)), "39");
+        for _ in 0..100 {
+            while q.snapshot(100).upcoming.len() > 3 {
+                q.next(true);
+            }
+            q.append_wave(items(40));
+            assert!(q.context.len() <= 52);
+        }
+    }
+
+    #[test]
+    fn tiny_wave_has_no_refill_loop_or_duplicate_at_the_boundary() {
+        let mut q = Queue::default();
+        q.set_context(items(2), 0, "wave".into());
+        q.next(true);
+        q.append_wave(items(2));
+        let cursor = q.wave_cursor(9).unwrap();
+        assert_eq!(cursor.id, 9);
+        assert!(cursor.items.windows(2).all(|p| p[0].uri != p[1].uri));
+        assert_eq!(q.snapshot(100).upcoming.len(), 4);
+        q.set_context(items(1), 0, "wave".into());
+        q.append_wave(items(1));
+        assert_eq!(q.snapshot(100).upcoming.len(), 4);
+    }
 
     #[test]
     fn move_reorders_within_each_part() {
@@ -372,6 +495,31 @@ mod tests {
     }
 
     #[test]
+    fn incoming_artist_songs_respect_queue_edits_and_ignore_a_new_context() {
+        let mut q = Queue::default();
+        let initial: QueueContext = items(4).into();
+        q.set_context(initial.clone(), 1, "Артист".into());
+        q.remove_upcoming(0);
+        q.add(QueueItem {
+            uri: "spotify:track:x".into(),
+            ..QueueItem::default()
+        });
+        let more: QueueContext = items(6).into();
+        q.extend_context(&initial, more.clone());
+        assert_eq!(uri(q.current().cloned()), "1");
+        assert_eq!(uri(q.next(false)), "x");
+        assert_eq!(uri(q.next(false)), "3");
+        assert_eq!(uri(q.next(false)), "4");
+        q.set_shuffle(true);
+        q.extend_context(&more, items(26).into());
+        assert_eq!(uri(q.current().cloned()), "4");
+        assert_eq!(q.snapshot(30).upcoming.len(), 24);
+        q.set_context(items(4), 0, "Другая запись".into());
+        q.extend_context(&initial, items(90).into());
+        assert_eq!(q.snapshot(100).upcoming.len(), 3);
+    }
+
+    #[test]
     fn shuffle_keeps_current_and_visits_everything_once() {
         let mut rng = StdRng::seed_from_u64(7);
         let mut q = Queue::default();
@@ -390,6 +538,22 @@ mod tests {
         q.set_shuffle_with(false, &mut rng);
         let cur: usize = uri(q.current().cloned()).parse().unwrap();
         assert_eq!(q.snapshot(50).upcoming.len(), 19 - cur);
+    }
+
+    #[test]
+    fn removed_entry_stays_removed_across_shuffle_toggles() {
+        let mut q = Queue::default();
+        q.set_context(items(4), 0, String::new());
+        q.remove_upcoming(0); // Remove 1, then advance to 2 (now at position 1).
+        assert_eq!(uri(q.next(true)), "2");
+        q.set_shuffle(true);
+        let mut remaining = q.snapshot(10).upcoming;
+        remaining.sort_by(|a, b| a.uri.cmp(&b.uri));
+        assert_eq!(remaining, vec![items(4)[0].clone(), items(4)[3].clone()]);
+        q.set_shuffle(false);
+        assert_eq!(uri(q.current().cloned()), "2");
+        assert_eq!(uri(q.next(true)), "3");
+        assert!(!q.select("spotify:track:1"));
     }
 
     #[test]

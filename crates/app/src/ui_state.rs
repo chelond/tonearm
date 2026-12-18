@@ -6,10 +6,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::{
-    Color, ComponentHandle, Global, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel,
-};
-use tonearm_core::covers::Cover;
+use crate::art::Artwork;
+use slint::{Color, ComponentHandle, Global, Image, ModelRc, VecModel};
 use tonearm_core::library::lyrics::{LyricLine, current_line};
 use tonearm_core::library::{
     CollectionKind, LibraryCommand, LibraryEvent, PageHeader, PageRequest, PlaylistSummary,
@@ -17,7 +15,7 @@ use tonearm_core::library::{
 };
 use tonearm_player::{PlaybackState, PlayerCommand, QueueItem, QueueSnapshot, TrackInfo};
 
-use crate::history::{self, Context, Entry, QueuedTrack, Resume, Store};
+use crate::history::{self, Context, Entry, Resume, Store};
 use crate::{
     AppWindow, LyricRow, LyricWord, PaletteRow, PlayView, PlaylistEntry, QueueRow, RowState,
     StatRow, Theme, ThemeCard, TileData, TrackData,
@@ -25,6 +23,7 @@ use crate::{
 use crate::{smart, themes};
 
 mod insights;
+mod wave;
 pub use insights::wrapped_rows;
 
 /// Requests from the UI state to the async side (covers, playback, navigation).
@@ -36,15 +35,7 @@ pub enum Effect {
     },
     Open(PageRequest),
     Player(PlayerCommand),
-    Search {
-        query: String,
-        kind: Option<SearchKind>,
-        offset: u32,
-    },
-    SetSaved {
-        uri: String,
-        saved: bool,
-    },
+    Search(LibraryCommand),
     Library(LibraryCommand),
     /// Write the history and resume files (off the UI thread).
     Save(Box<Store>),
@@ -75,15 +66,19 @@ pub enum CoverTarget {
     Home(String),
     Recent(String),
     Page(u64),
+    Thumbnail(usize),
     Deck(String),
+    Sleeve(String),
     Search(String),
-    SearchTrack(String),
+    SearchTrack(usize),
     Playlist(String),
     History(String),
     Wrapped(String),
 }
 
 const DEFAULT_PAGE_ACCENT: Color = Color::from_rgb_u8(0x4A, 0x4A, 0x58);
+// The expanded cover is at most 426 logical pixels. Allow for 2x scaling.
+pub const DECK_SIDE: u32 = 432;
 const RECENT_TILES: usize = 8;
 const HISTORY_ROWS: usize = 30;
 
@@ -97,6 +92,17 @@ enum PaletteAction {
     Lyrics,
     Shuffle,
     Mini,
+    Glass,
+    Listening,
+}
+
+struct HistoryPage {
+    request: PageRequest,
+    tab: i32,
+    card_filter: slint::SharedString,
+    card_scroll: f32,
+    track_filter: String,
+    sort: i32,
 }
 
 #[derive(Default)]
@@ -120,9 +126,16 @@ pub struct UiState {
     pub page_tiles: Vec<Tile>,
     pub home: Vec<Tile>,
     pub playlists: Vec<PlaylistSummary>,
-    pub history: Vec<PageRequest>,
+    history: Vec<HistoryPage>,
+    // The full artist list can still be arriving when a listener presses Play.
+    growing_queue: Option<u64>,
+    artist_lists: Rc<VecModel<TileData>>,
+    artist_matches: Rc<VecModel<TileData>>,
+    return_to: Option<crate::Page>,
     pub current: Option<PageRequest>,
     pub playing_uri: String,
+    favorites: std::collections::HashSet<String>,
+    pub pending_item: Option<TrackItem>,
     playing: TrackInfo,
     /// Playback time of the current track, for the history (counted by the 1 s clock).
     listened_ms: u32,
@@ -130,10 +143,16 @@ pub struct UiState {
     /// What the queue plays (for history, the sidebar marker and resume).
     context: Context,
     /// The context items as last started, for resume.
-    context_items: Vec<QueueItem>,
+    context_items: tonearm_player::QueueContext,
+    wave: Option<wave::Session>,
+    wave_seq: u64,
     pub track_rows: Rc<VecModel<TrackData>>,
     pub tile_rows: Rc<VecModel<TileData>>,
     pub home_rows: Rc<VecModel<TileData>>,
+    albums: Vec<Tile>,
+    artists: Vec<Tile>,
+    pins: Vec<Tile>,
+    library_rows: Rc<VecModel<TileData>>,
     recent_rows: Rc<VecModel<TileData>>,
     pub playlist_rows: Rc<VecModel<PlaylistEntry>>,
     history_rows: Rc<VecModel<TrackData>>,
@@ -227,6 +246,12 @@ struct CachedPage {
 #[derive(Default)]
 pub struct SearchState {
     query: String,
+    /// Just the current session, separated per source. Never replay a file
+    /// search against an online catalogue when returning to the search page.
+    recent: [Vec<String>; 4],
+    generation: u64,
+    // More responses may reorder the list while a context menu is open.
+    menu_item: Option<TrackItem>,
     results: SearchResults,
     best: Option<Tile>,
     loading_more: bool,
@@ -251,7 +276,10 @@ pub fn init(w: &AppWindow) {
     };
     w.set_page_tracks(ModelRc::from(st.track_rows.clone()));
     w.set_page_tiles(ModelRc::from(st.tile_rows.clone()));
+    w.set_artist_lists(ModelRc::from(st.artist_lists.clone()));
+    w.set_artist_matches(ModelRc::from(st.artist_matches.clone()));
     w.set_home_tiles(ModelRc::from(st.home_rows.clone()));
+    w.set_library_tiles(ModelRc::from(st.library_rows.clone()));
     w.set_recent_tiles(ModelRc::from(st.recent_rows.clone()));
     w.set_playlists(ModelRc::from(st.playlist_rows.clone()));
     w.set_search_tracks(ModelRc::from(st.search.tracks.clone()));
@@ -268,42 +296,6 @@ pub fn init(w: &AppWindow) {
 /// Runs `f` with the UI state; returns the effects it produced.
 pub fn with<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
     STATE.with(|s| f(s.borrow_mut().as_mut().expect("ui state initialised")))
-}
-
-pub fn to_image(cover: &Cover) -> Image {
-    // Covers are opaque: RGB takes a quarter less memory than RGBA.
-    let (pixels, _) = cover.color.as_chunks::<4>();
-    if pixels.iter().all(|p| p[3] == 255) {
-        let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let buf = SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
-            &rgb,
-            cover.width,
-            cover.height,
-        );
-        return Image::from_rgb8(buf);
-    }
-    let buf =
-        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&cover.color, cover.width, cover.height);
-    Image::from_rgba8(buf)
-}
-
-/// A small, genuinely blurred copy of the cover. Blur it before handing it to Slint because the
-/// software renderer scales images with nearest-neighbour filtering; a low-res colour grid looks
-/// like square tiles once enlarged.
-pub fn backdrop(cover: &Cover) -> Image {
-    const OUT: u32 = 192;
-    let Some(mut source) =
-        image::RgbaImage::from_raw(cover.width, cover.height, cover.color.clone())
-    else {
-        return Image::default();
-    };
-    for pixel in source.pixels_mut() {
-        pixel.0[3] = 255;
-    }
-    let small = image::imageops::resize(&source, OUT, OUT, image::imageops::FilterType::Triangle);
-    let blurred = image::imageops::blur(&small, 18.0);
-    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(blurred.as_raw(), OUT, OUT);
-    Image::from_rgba8(buf)
 }
 
 fn rgba(c: themes::Rgba) -> Color {
@@ -343,6 +335,7 @@ fn request_uri(req: &PageRequest) -> (i32, String) {
 fn tile_data(t: &Tile) -> TileData {
     TileData {
         uri: t.uri.clone().into(),
+        artwork: t.image_url.as_deref().unwrap_or_default().into(),
         kind: kind_code(t.kind),
         title: t.title.clone().into(),
         subtitle: t.subtitle.clone().into(),
@@ -363,11 +356,19 @@ fn row_state(t: &TrackItem, playing: &str) -> RowState {
 
 fn track_data(code: String, t: &TrackItem, playing: &str) -> TrackData {
     TrackData {
+        liked: false,
+        provider: "".into(),
+        artwork: t.image_url.as_deref().unwrap_or_default().into(),
+        artist_uri: t.artist_uri.as_deref().unwrap_or_default().into(),
+        album_uri: t.album_uri.as_deref().unwrap_or_default().into(),
         code: code.into(),
         title: t.title.clone().into(),
         artist: t.artists.clone().into(),
         album: t.album.clone().into(),
-        duration: format_duration(u64::from(t.duration_ms)).into(),
+        duration: match t.duration_ms {
+            0 => "—".into(),
+            ms => format_duration(u64::from(ms.max(1000))).into(),
+        },
         state: row_state(t, playing),
         image: Image::default(),
         has_image: false,
@@ -381,6 +382,7 @@ fn entry_track(e: &Entry) -> TrackItem {
         artists: e.artists.clone(),
         artist_uri: e.artist_uri.clone(),
         album: e.album.clone(),
+        album_uri: e.album_uri.clone(),
         duration_ms: e.duration_ms,
         playable: true,
         image_url: e.image_url.clone(),
@@ -443,7 +445,9 @@ impl UiState {
                 } else {
                     (n + 1).to_string()
                 };
-                track_data(code, t, &self.playing_uri)
+                let mut row = track_data(code, t, &self.playing_uri);
+                row.liked = self.favorites.contains(&t.uri);
+                row
             })
             .collect();
         self.track_rows.set_vec(rows);
@@ -541,7 +545,7 @@ impl UiState {
         }
         self.tracks = c.tracks;
         self.rebuild_view(w);
-        fx.extend(self.set_page_tiles(&c.tiles));
+        fx.extend(self.set_page_tiles(w, &c.tiles));
         self.page_tiles = c.tiles;
         self.finish_tracks(w);
         w.set_page_loading(false);
@@ -550,7 +554,53 @@ impl UiState {
         fx
     }
 
-    fn set_page_tiles(&self, tiles: &[Tile]) -> Vec<Effect> {
+    pub fn filter_artist_cards(&self, w: &AppWindow, text: &str) {
+        let q = norm(text);
+        if text.is_empty() {
+            self.artist_matches.set_vec(Vec::new());
+            return;
+        }
+        let model = if w.get_artist_tab() == 1 {
+            &self.tile_rows
+        } else {
+            &self.artist_lists
+        };
+        let filtered = (0..model.row_count_())
+            .filter_map(|i| model.row(i))
+            .filter(|t| matches(&t.title, &q) || matches(&t.subtitle, &q))
+            .collect();
+        update_rows(&self.artist_matches, filtered);
+    }
+
+    fn set_page_tiles(&self, w: &AppWindow, tiles: &[Tile]) -> Vec<Effect> {
+        if w.get_independent() {
+            // Cards are requested only for rows actually displayed by the grid.
+            for (kind, model) in [
+                (CollectionKind::Album, &self.tile_rows),
+                (CollectionKind::Playlist, &self.artist_lists),
+            ] {
+                let rows = tiles
+                    .iter()
+                    .filter(|t| t.kind == kind)
+                    .enumerate()
+                    .map(|(i, t)| {
+                        model
+                            .row(i)
+                            .filter(|r| {
+                                r.uri.as_str() == t.uri
+                                    && r.artwork.as_str()
+                                        == t.image_url.as_deref().unwrap_or_default()
+                                    && r.title.as_str() == t.title
+                                    && r.subtitle.as_str() == t.subtitle
+                            })
+                            .unwrap_or_else(|| tile_data(t))
+                    })
+                    .collect();
+                update_rows(model, rows);
+            }
+            self.filter_artist_cards(w, &w.get_artist_filter());
+            return Vec::new();
+        }
         self.tile_rows
             .set_vec(tiles.iter().map(tile_data).collect::<Vec<_>>());
         tiles
@@ -573,13 +623,39 @@ impl UiState {
     }
 
     pub fn open(&mut self, w: &AppWindow, req: PageRequest, push_history: bool) -> Vec<Effect> {
+        if w.get_page() == crate::Page::Search {
+            self.search.remember(w);
+        }
+        let tab = if w.get_page() == crate::Page::Collection && self.current.as_ref() == Some(&req)
+        {
+            w.get_artist_tab()
+        } else {
+            0
+        };
         if w.get_page() == crate::Page::Collection {
             self.remember_page(w);
         }
-        if push_history && let Some(cur) = self.current.take() {
-            self.history.push(cur);
+        if push_history {
+            if w.get_page() == crate::Page::Collection {
+                if let Some(cur) = self.current.take()
+                    && cur != req
+                {
+                    self.history.push(HistoryPage {
+                        request: cur,
+                        tab: w.get_artist_tab(),
+                        card_filter: w.get_artist_filter(),
+                        card_scroll: w.get_artist_scroll(),
+                        track_filter: self.filter.clone(),
+                        sort: self.sort,
+                    });
+                }
+            } else {
+                self.history.clear();
+                self.return_to = Some(w.get_page());
+            }
         }
         self.current = Some(req.clone());
+        self.growing_queue = None;
         self.min_page_id = self.page_id + 1;
         self.page_kind = None;
         self.tracks.clear();
@@ -587,6 +663,11 @@ impl UiState {
         self.page_tiles.clear();
         self.track_rows.set_vec(Vec::new());
         self.tile_rows.set_vec(Vec::new());
+        self.artist_lists.set_vec(Vec::new());
+        self.artist_matches.set_vec(Vec::new());
+        w.set_artist_filter("".into());
+        w.set_artist_tab(tab);
+        w.set_artist_scroll(0.0);
         self.filter.clear();
         self.sort = 0;
         self.autoplay = false;
@@ -599,6 +680,7 @@ impl UiState {
         w.set_page_shown(0);
         let (kind, uri) = request_uri(&req);
         self.page_uri.clone_from(&uri);
+        w.set_page_pinned(self.pins.iter().any(|t| t.uri == uri));
         self.page_title.clear();
         w.set_active_uri(uri.into());
         w.set_page_kind(kind);
@@ -629,6 +711,7 @@ impl UiState {
 
     /// The play button on a tile or card: play that collection (opening it to load its tracks).
     pub fn play_collection(&mut self, w: &AppWindow, kind: i32, uri: String) -> Vec<Effect> {
+        self.cancel_wave_start();
         let req = request_from(kind, uri.clone());
         let (_, page_uri) = request_uri(&req);
         if self.page_uri == page_uri && !self.tracks.is_empty() {
@@ -645,11 +728,36 @@ impl UiState {
         fx
     }
 
+    /// The catalog assigns an ID on receiving each Open, even if the request
+    /// is cancelled before a header arrives. Reserve it at dispatch time.
+    pub fn page_requested(&mut self) {
+        self.page_id = self.min_page_id;
+    }
+
     pub fn back(&mut self, w: &AppWindow) -> Vec<Effect> {
         match self.history.pop() {
-            Some(prev) => self.open(w, prev, false),
+            Some(prev) => {
+                let fx = self.open(w, prev.request, false);
+                if w.get_independent() && w.get_page_kind() == 3 {
+                    w.set_artist_tab(prev.tab);
+                    w.set_artist_filter(prev.card_filter.clone());
+                    self.filter_artist_cards(w, &prev.card_filter);
+                    w.set_artist_scroll(prev.card_scroll);
+                    self.sort = prev.sort;
+                    self.filter = prev.track_filter;
+                    w.set_page_sort(self.sort);
+                    w.set_page_filter(self.filter.clone().into());
+                    if !self.view_is_plain() {
+                        self.rebuild_view(w);
+                    }
+                }
+                fx
+            }
             None => {
-                w.set_page(crate::Page::Library);
+                self.remember_page(w);
+                self.current = None;
+                self.autoplay = false;
+                w.set_page(self.return_to.take().unwrap_or(crate::Page::Library));
                 Vec::new()
             }
         }
@@ -673,7 +781,13 @@ impl UiState {
         ctx: Context,
     ) -> Vec<Effect> {
         let fx = context(tracks, start, name, shuffle);
+        self.activate(fx, ctx)
+    }
+
+    fn activate(&mut self, fx: Vec<Effect>, ctx: Context) -> Vec<Effect> {
         if let Some(Effect::Player(PlayerCommand::PlayContext { items, .. })) = fx.first() {
+            self.growing_queue = None;
+            self.wave = None;
             self.context_items.clone_from(items);
             self.context = ctx;
             self.resume = None;
@@ -681,31 +795,225 @@ impl UiState {
         fx
     }
 
-    /// Plays the page from shown row `index`: the shown rows become the queue context.
+    /// Queue the displayed order without cloning the underlying library.
+    fn play_shown(&mut self, index: Option<usize>, shuffle: Option<bool>) -> Vec<Effect> {
+        let shown = self.view.iter().map(|&i| &self.tracks[i]);
+        let fx = context(shown, index, &self.page_title, shuffle);
+        let fx = self.activate(fx, self.page_context());
+        if !fx.is_empty() && self.view_is_plain() && self.page_uri.starts_with("music:artist:") {
+            self.growing_queue = Some(self.page_id);
+        }
+        fx
+    }
+
+    fn extend_artist_queue(&mut self, done: bool) -> Option<Effect> {
+        if self.growing_queue != Some(self.page_id) || self.context.uri != self.page_uri {
+            return None;
+        }
+        let n = self.context_items.len();
+        if done {
+            self.growing_queue = None;
+        }
+        if n == 0 || self.tracks.len() <= n || (!done && self.tracks.len() < n * 2) {
+            return None;
+        }
+        let items: tonearm_player::QueueContext = self
+            .tracks
+            .iter()
+            .filter(|t| t.playable)
+            .map(queue_item)
+            .collect();
+        let previous = std::mem::replace(&mut self.context_items, items.clone());
+        Some(Effect::Player(PlayerCommand::ExtendContext {
+            previous,
+            items,
+        }))
+    }
+
     pub fn play_row(&mut self, w: &AppWindow, index: usize) -> Vec<Effect> {
-        let shown: Vec<TrackItem> = self.view.iter().map(|&i| self.tracks[i].clone()).collect();
-        let (name, ctx) = (self.page_title.clone(), self.page_context());
-        let fx = self.start_context(&shown, Some(index), &name, None, ctx);
+        let fx = self.play_shown(Some(index), None);
         self.mark_context(w);
         fx
     }
 
     pub fn play_page(&mut self, shuffle: bool) -> Vec<Effect> {
-        let shown: Vec<TrackItem> = self.view.iter().map(|&i| self.tracks[i].clone()).collect();
-        let (name, ctx) = (self.page_title.clone(), self.page_context());
-        self.start_context(&shown, None, &name, Some(shuffle), ctx)
+        self.play_shown(None, Some(shuffle))
     }
 
     pub fn mark_context(&self, w: &AppWindow) {
         w.set_context_uri(self.context.uri.clone().into());
     }
 
-    fn list_for(&self, source: i32) -> Vec<TrackItem> {
+    pub fn item_at(&self, source: i32, index: usize) -> Option<TrackItem> {
         match source {
-            1 => self.search.results.tracks.clone(),
-            2 => self.history_items.iter().map(entry_track).collect(),
-            _ => self.view.iter().map(|&i| self.tracks[i].clone()).collect(),
+            1 => self.search.results.tracks.get(index).cloned(),
+            2 => self.history_items.get(index).map(entry_track),
+            3 => self.search.menu_item.clone(),
+            _ => self.tracks.get(*self.view.get(index)?).cloned(),
         }
+    }
+
+    pub fn show_groups(&self, w: &AppWindow, page: i32) -> Vec<Effect> {
+        const SIZE: usize = 20;
+        let groups = match w.get_library_tab() {
+            1 => &self.albums,
+            2 => &self.artists,
+            3 => &self.pins,
+            _ => {
+                self.library_rows.set_vec(Vec::new());
+                return Vec::new();
+            }
+        };
+        let pages = groups.len().div_ceil(SIZE);
+        let page = (page.max(0) as usize).min(pages.saturating_sub(1));
+        w.set_library_page(page as i32);
+        w.set_library_pages(pages as i32);
+        let shown = &groups[page * SIZE..((page + 1) * SIZE).min(groups.len())];
+        self.library_rows
+            .set_vec(shown.iter().map(tile_data).collect::<Vec<_>>());
+        shown
+            .iter()
+            .filter_map(|tile| {
+                Some(Effect::Cover {
+                    url: tile.image_url.clone()?,
+                    size: 240,
+                    target: CoverTarget::Search(tile.uri.clone()),
+                })
+            })
+            .collect()
+    }
+
+    pub fn pin(&self, uri: &str) -> Option<tonearm_core::catalog::Action> {
+        use tonearm_core::catalog::Action;
+        if let Some(tile) = self.pins.iter().find(|t| t.uri == uri) {
+            return Some(Action::Pin(tile.clone(), false));
+        }
+        let r = &self.search.results;
+        let tile = r
+            .artists
+            .iter()
+            .chain(&r.albums)
+            .chain(&r.playlists)
+            .chain(&self.page_tiles)
+            .find(|t| t.uri == uri)
+            .cloned()
+            .or_else(|| {
+                let header = self.shown_header.as_ref().filter(|h| h.uri == uri)?;
+                Some(Tile {
+                    uri: header.uri.clone(),
+                    kind: header.kind,
+                    title: header.title.clone(),
+                    subtitle: header.byline.clone(),
+                    image_url: header.image_url.clone(),
+                })
+            })?;
+        Some(Action::Pin(tile, true))
+    }
+
+    pub fn options(&mut self, source: i32, index: usize) -> crate::RowOptions {
+        let item = self.item_at(source, index);
+        if source == 1 {
+            self.search.menu_item.clone_from(&item);
+        }
+        item.map(|t| crate::RowOptions {
+            liked: self.favorites.contains(&t.uri),
+            artist: t.artist_uri.is_some(),
+            album: t.album_uri.is_some(),
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn clear_collection_cache(&mut self) {
+        self.page_cache.retain(|p| !p.key.1.starts_with("mix:"));
+        self.invalidate_files();
+    }
+
+    pub fn server_refreshed(&mut self, w: &AppWindow) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        self.page_cache.retain(|p| !p.key.1.starts_with("nav:"));
+        if w.get_page() == crate::Page::Search {
+            return self.reset_search(w);
+        }
+        // A Navidrome page can have opened from the previous snapshot
+        // during a refresh. Replace its rows without losing scroll or filters.
+        if w.get_navidrome()
+            && w.get_page() == crate::Page::Collection
+            && let Some(req) = self.current.clone()
+            && self.page_uri.starts_with("nav:")
+            && !self.page_uri.starts_with("nav:playlist:")
+        {
+            self.min_page_id = self.page_id + 1;
+            let replace =
+                !self.tracks.is_empty() || (!w.get_page_loading() && w.get_page_error().is_empty());
+            self.refresh = replace.then(Vec::new);
+            w.set_page_error("".into());
+            w.set_page_loading(!replace);
+            fx.push(Effect::Open(req));
+        }
+
+        fx
+    }
+
+    pub fn invalidate_files(&mut self) {
+        self.page_cache.retain(|p| {
+            !p.key.1.starts_with("local:") && !p.key.1.starts_with("nav:") && p.key.1 != "liked"
+        });
+    }
+
+    pub fn set_favorites(&mut self, w: &AppWindow, uris: Vec<String>) {
+        let favorites: std::collections::HashSet<_> = uris.into_iter().collect();
+        w.set_track_liked(favorites.contains(&self.playing_uri));
+        if self.favorites == favorites {
+            return;
+        }
+        let refresh = |rows: &VecModel<TrackData>, i: usize, t: &TrackItem| {
+            let liked = favorites.contains(&t.uri);
+            if self.favorites.contains(&t.uri) != liked
+                && let Some(mut row) = rows.row(i)
+            {
+                row.liked = liked;
+                rows.set_row(i, row);
+            }
+        };
+        for (i, t) in self.search.results.tracks.iter().enumerate() {
+            refresh(&self.search.tracks, i, t);
+        }
+        for (n, &i) in self.view.iter().enumerate() {
+            refresh(&self.track_rows, n, &self.tracks[i]);
+        }
+        self.favorites = favorites;
+    }
+
+    fn favorite(item: TrackItem, saved: bool) -> Vec<Effect> {
+        vec![Effect::Library(LibraryCommand::Catalog(
+            tonearm_core::catalog::Action::Favorite(Box::new(item), saved),
+        ))]
+    }
+
+    pub fn favorite_current(&self) -> Vec<Effect> {
+        let t = &self.playing;
+        if t.uri.is_empty() {
+            return Vec::new();
+        }
+        let item = self
+            .tracks
+            .iter()
+            .chain(&self.search.results.tracks)
+            .find(|i| i.uri == t.uri)
+            .cloned()
+            .unwrap_or_else(|| TrackItem {
+                uri: t.uri.clone(),
+                title: t.title.clone(),
+                artists: t.artists.clone(),
+                album: t.album.clone(),
+                artist_uri: self.playing_artist.clone(),
+                album_uri: self.playing_album.clone(),
+                duration_ms: t.duration_ms,
+                image_url: t.cover_url.clone(),
+                playable: true,
+                ..Default::default()
+            });
+        Self::favorite(item, !self.favorites.contains(&t.uri))
     }
 
     /// Right-click menu: 0 add to queue, 1 go to artist, 2 go to album, 3 like, 4 radio,
@@ -717,7 +1025,7 @@ impl UiState {
         index: usize,
         action: i32,
     ) -> Vec<Effect> {
-        let Some(t) = self.list_for(source).get(index).cloned() else {
+        let Some(t) = self.item_at(source, index) else {
             return Vec::new();
         };
         match action {
@@ -732,17 +1040,33 @@ impl UiState {
                 .map(|u| self.open(w, PageRequest::Album(u), true))
                 .unwrap_or_default(),
             // On the «Любимые» page the same item removes the track.
-            3 => vec![Effect::SetSaved {
-                saved: !(source == 0 && self.current == Some(PageRequest::Liked)),
-                uri: t.uri,
-            }],
+            3 => {
+                let saved = !self.favorites.contains(&t.uri);
+                Self::favorite(t, saved)
+            }
             4 => self.radio(w, &t.uri, &t.title),
+            6 => {
+                w.set_mix_title(t.title.clone().into());
+                self.pending_item = Some(t);
+                w.set_mix_dialog(2);
+                Vec::new()
+            }
+            7 if self.page_uri.starts_with("mix:") => {
+                vec![Effect::Library(LibraryCommand::Catalog(
+                    tonearm_core::catalog::Action::Playlist(tonearm_core::catalog::Edit::Remove {
+                        uri: self.page_uri.clone(),
+                        track: t.uri,
+                    }),
+                ))]
+            }
+
             _ => Vec::new(),
         }
     }
 
     fn radio(&mut self, w: &AppWindow, uri: &str, title: &str) -> Vec<Effect> {
-        if !uri.starts_with("spotify:track:") {
+        self.cancel_wave_start();
+        if !w.get_independent() && !uri.starts_with("spotify:track:") {
             return Vec::new();
         }
         w.set_notice(format!("Собираем радио по «{title}»…").into());
@@ -899,19 +1223,66 @@ impl UiState {
         };
         let mut fx = Vec::new();
         match ev {
+            LibraryEvent::Pins(pins) => {
+                self.pins = pins;
+                w.set_pin_count(self.pins.len() as i32);
+                w.set_search_pinned(
+                    self.search
+                        .best
+                        .as_ref()
+                        .is_some_and(|b| self.pins.iter().any(|t| t.uri == b.uri)),
+                );
+                w.set_page_pinned(self.pins.iter().any(|t| t.uri == self.page_uri));
+                if w.get_library_tab() == 3 {
+                    if self.pins.is_empty() {
+                        w.set_library_tab(0);
+                    }
+                    fx.extend(self.show_groups(w, w.get_library_page()));
+                }
+            }
+            LibraryEvent::LocalCollections { albums, artists } => {
+                self.albums = albums;
+                self.artists = artists;
+                if w.get_library_tab() != 3 && self.albums.is_empty() && self.artists.is_empty() {
+                    w.set_library_tab(0);
+                }
+                fx.extend(self.show_groups(w, 0));
+            }
+            LibraryEvent::SourcePlaylists(lists) => {
+                w.set_source_playlists(ModelRc::new(VecModel::from(
+                    lists
+                        .into_iter()
+                        .map(|p| PlaylistEntry {
+                            uri: p.uri.into(),
+                            name: p.name.into(),
+                            count: p.track_count as i32,
+                            ..Default::default()
+                        })
+                        .collect::<Vec<_>>(),
+                )));
+            }
             LibraryEvent::Playlists(lists) => {
                 fx.extend(self.set_playlists(lists));
-                if self.home.is_empty() {
+                if self.home.is_empty() && w.get_independent() && !w.get_navidrome() {
                     fx.extend(self.set_home(w, self.playlist_tiles()));
                 }
                 fx.extend(self.refresh_recent(w));
             }
             LibraryEvent::LikedCount(n) => w.set_liked_count(i32::try_from(n).unwrap_or(i32::MAX)),
-            LibraryEvent::Home(tiles) if !tiles.is_empty() => fx.extend(self.set_home(w, tiles)),
+            LibraryEvent::Home(tiles) if w.get_navidrome() || !tiles.is_empty() => {
+                fx.extend(self.set_home(w, tiles))
+            }
             LibraryEvent::Home(_) => {}
-            LibraryEvent::PageHeader { page_id, header } if page_id >= self.min_page_id => {
+            LibraryEvent::PageHeader { page_id, header }
+                if page_id >= self.min_page_id
+                    && (!w.get_independent()
+                        || (header.uri == self.page_uri
+                            && w.get_page() == crate::Page::Collection)) =>
+            {
                 self.page_id = page_id;
-                if self.shown_header.as_ref() != Some(&header) {
+                if self.shown_header.as_ref() != Some(&header)
+                    || (w.get_navidrome() && !w.get_page_has_image() && header.image_url.is_some())
+                {
                     fx.extend(self.set_header(w, &header));
                     self.shown_header = Some(header);
                 }
@@ -955,15 +1326,15 @@ impl UiState {
                 let start = self.tracks.len();
                 self.tracks.extend(tracks);
                 if self.view_is_plain() {
-                    for i in start..self.tracks.len() {
-                        let row = track_data(
-                            self.track_code(i, &self.tracks[i]),
-                            &self.tracks[i],
-                            &self.playing_uri,
-                        );
-                        self.track_rows.push(row);
-                        self.view.push(i);
-                    }
+                    // One model change per batch. A directory can contain tens of
+                    // thousands of tracks, only a handful of which are visible.
+                    self.track_rows.extend((start..self.tracks.len()).map(|i| {
+                        let t = &self.tracks[i];
+                        let mut row = track_data(self.track_code(i, t), t, &self.playing_uri);
+                        row.liked = self.favorites.contains(&t.uri);
+                        row
+                    }));
+                    self.view.extend(start..self.tracks.len());
                     w.set_page_shown(i32::try_from(self.view.len()).unwrap_or(i32::MAX));
                 } else {
                     self.rebuild_view(w);
@@ -971,20 +1342,29 @@ impl UiState {
                 if done {
                     w.set_page_loading(false);
                     self.finish_tracks(w);
-                    if std::mem::take(&mut self.autoplay) {
-                        fx.extend(self.play_page(false));
-                        self.mark_context(w);
-                    }
+                } else if w.get_independent() {
+                    w.set_page_tracks_label(
+                        crate::ru::count_of(self.tracks.len(), crate::ru::TRACKS).into(),
+                    );
                 }
+                if (done || (w.get_independent() && !self.tracks.is_empty()))
+                    && std::mem::take(&mut self.autoplay)
+                {
+                    fx.extend(self.play_page(false));
+                    self.mark_context(w);
+                }
+                fx.extend(self.extend_artist_queue(done));
             }
             LibraryEvent::PageTiles { page_id, tiles }
                 if page_id == self.page_id && page_id >= self.min_page_id =>
             {
                 if tiles != self.page_tiles {
-                    fx.extend(self.set_page_tiles(&tiles));
+                    fx.extend(self.set_page_tiles(w, &tiles));
                     self.page_tiles = tiles;
                 }
-                w.set_page_loading(false);
+                if !w.get_independent() {
+                    w.set_page_loading(false);
+                }
             }
             LibraryEvent::PageError { page_id, .. }
                 if page_id >= self.min_page_id && self.refresh.is_some() =>
@@ -997,13 +1377,72 @@ impl UiState {
                 w.set_page_error(message.into());
                 self.autoplay = false;
             }
-            LibraryEvent::Search {
+            LibraryEvent::Everywhere(page)
+                if w.get_search_source() == 3 && page.id == self.search.generation =>
+            {
+                use tonearm_core::catalog::everywhere::Progress;
+                let sources = [
+                    ("Мои файлы", page.files),
+                    ("YouTube Music", page.music),
+                    ("Audius", page.audius),
+                ];
+                let pending = sources.iter().any(|(_, p)| *p == Progress::Pending);
+                let failed = sources.iter().any(|(_, p)| *p == Progress::Failed);
+                let info = sources
+                    .iter()
+                    .map(|(name, p)| match p {
+                        Progress::Pending => format!("{name}…"),
+                        Progress::Done => format!("{name} ✓"),
+                        Progress::Failed => format!("{name} ×"),
+                        Progress::Disabled => format!("{name} без yt-dlp или FFmpeg"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("   ·   ");
+                w.set_source_progress(info.into());
+                w.set_retry_sources(failed && !pending && !page.results.is_empty());
+                let empty = page.results.is_empty();
+                fx.extend(self.on_search(w, None, 0, page.results));
+                if pending {
+                    w.set_search_hint("Ищем…".into());
+                    if empty {
+                        w.set_search_status("Ищем…".into());
+                    }
+                } else if empty && failed {
+                    w.set_search_status("Нет совпадений в доступных источниках".into());
+                    w.set_search_status_error(true);
+                }
+            }
+            LibraryEvent::MusicSearch { query, result }
+                if w.get_search_source() == 2 && query == self.search.query =>
+            {
+                match result {
+                    Ok(results) => fx.extend(self.on_search(w, None, 0, results)),
+                    Err(message) => {
+                        w.set_search_hint("".into());
+                        w.set_search_status(message.into());
+                        w.set_search_status_error(true);
+                    }
+                }
+            }
+            LibraryEvent::LocalSearch {
                 query,
+                kind,
                 offset,
                 results,
-                ..
-            } if query == self.search.query => fx.extend(self.on_search(w, offset, results)),
-            LibraryEvent::SearchError { query, message } if query == self.search.query => {
+            } if w.get_search_source() == 1 && query == self.search.query => {
+                fx.extend(self.on_search(w, kind, offset, results))
+            }
+            LibraryEvent::Search {
+                query,
+                kind,
+                offset,
+                results,
+            } if w.get_search_source() == 0 && query == self.search.query => {
+                fx.extend(self.on_search(w, kind, offset, results))
+            }
+            LibraryEvent::SearchError { query, message }
+                if w.get_search_source() == 0 && query == self.search.query =>
+            {
                 self.search.loading_more = false;
                 w.set_search_loading_more(false);
                 w.set_search_hint("".into());
@@ -1022,12 +1461,21 @@ impl UiState {
                 } else {
                     (n - 1).max(0)
                 });
+                self.page_cache.retain(|p| p.key.1 != "liked");
+                if saved
+                    && self.current == Some(PageRequest::Liked)
+                    && w.get_page() == crate::Page::Collection
+                {
+                    self.current = None;
+                    fx.extend(self.open(w, PageRequest::Liked, false));
+                }
                 if !saved
                     && self.current == Some(PageRequest::Liked)
                     && let Some(i) = self.tracks.iter().position(|t| t.uri == uri)
                 {
                     self.tracks.remove(i);
                     self.rebuild_view(w);
+                    self.finish_tracks(w);
                 }
                 w.set_notice(
                     if saved {
@@ -1041,6 +1489,26 @@ impl UiState {
             }
             LibraryEvent::TrackMeta(item) if item.uri == self.playing_uri => {
                 fx.extend(self.on_track_meta(w, &item, false));
+            }
+            LibraryEvent::PlaySelection(tracks) => {
+                let name = "Открытые файлы";
+                fx.extend(self.start_context(
+                    &tracks,
+                    Some(0),
+                    name,
+                    Some(false),
+                    Context {
+                        title: name.into(),
+                        ..Default::default()
+                    },
+                ));
+                self.mark_context(w);
+                if tracks.len() > 1 {
+                    w.set_queue_open(true);
+                }
+            }
+            LibraryEvent::Wave { id, refill, tracks } => {
+                fx.extend(self.wave_ready(w, id, refill, tracks));
             }
             LibraryEvent::Radio { title, tracks } => {
                 w.set_notice(format!("Радио по «{title}»").into());
@@ -1117,6 +1585,33 @@ impl UiState {
                     }
                 }
             }
+            LibraryEvent::PlaylistChanged {
+                uri,
+                message,
+                deleted,
+            } => {
+                self.page_cache.retain(|p| p.key.1 != uri);
+                w.set_notice(message.into());
+                w.set_notice_is_error(false);
+                if w.get_page() == crate::Page::Collection
+                    && self.page_kind == Some(CollectionKind::Artist)
+                    && let Some(req) = self.current.clone()
+                {
+                    fx.extend(self.open(w, req, false));
+                }
+                if deleted {
+                    self.history.retain(|p| request_uri(&p.request).1 != uri);
+                    if self.page_uri == uri {
+                        self.current = None;
+                        self.page_uri.clear();
+                        w.set_active_uri("".into());
+                        w.set_page(crate::Page::Library);
+                    }
+                } else if w.get_page() == crate::Page::Collection && self.page_uri == uri {
+                    self.current = None;
+                    fx.extend(self.open(w, PageRequest::Playlist(uri), false));
+                }
+            }
             LibraryEvent::Error(m) => {
                 w.set_notice(m.into());
                 w.set_notice_is_error(true);
@@ -1188,7 +1683,11 @@ impl UiState {
     }
 
     /// "Недавно слушали" on the home page, from the local history.
-    fn refresh_recent(&mut self, _w: &AppWindow) -> Vec<Effect> {
+    fn refresh_recent(&mut self, w: &AppWindow) -> Vec<Effect> {
+        w.set_has_wave_history(self.store.entries.iter().any(|e| {
+            e.uri.starts_with("audius:track:")
+                || (w.get_music_available() && e.uri.starts_with("music:track:"))
+        }));
         let contexts = self.store.recent_contexts(RECENT_TILES);
         let mut fx = Vec::new();
         let rows: Vec<TileData> = contexts
@@ -1201,15 +1700,16 @@ impl UiState {
                     .find(|p| p.uri == c.uri)
                     .and_then(|p| p.image_url.clone())
                     .or_else(|| c.image_url.clone());
-                if let Some(u) = url {
+                if let Some(u) = &url {
                     fx.push(Effect::Cover {
-                        url: u,
+                        url: u.clone(),
                         size: 320,
                         target: CoverTarget::Recent(c.uri.clone()),
                     });
                 }
                 TileData {
                     uri: c.uri.clone().into(),
+                    artwork: url.unwrap_or_default().into(),
                     kind: c.kind,
                     title: c.title.clone().into(),
                     subtitle: match c.kind {
@@ -1236,11 +1736,12 @@ impl UiState {
         w.set_page_kind(kind_code(h.kind));
         w.set_page_title(h.title.clone().into());
         // Internal playlist owners come as user ids; long random ids read as noise.
-        let byline = if h.kind == CollectionKind::Playlist && h.byline.len() > 20 {
-            String::new()
-        } else {
-            h.byline.clone()
-        };
+        let byline =
+            if !w.get_independent() && h.kind == CollectionKind::Playlist && h.byline.len() > 20 {
+                String::new()
+            } else {
+                h.byline.clone()
+            };
         w.set_page_byline(byline.into());
         w.set_page_year_label(h.year.map(|y| y.to_string()).unwrap_or_default().into());
         if let Some(n) = h.total_tracks {
@@ -1351,8 +1852,8 @@ impl UiState {
         th.set_line(c("line"));
         th.set_line_2(c("line-2"));
         th.set_text_1(c("text-1"));
-        th.set_text_2(c("text-2"));
-        th.set_text_3(c("text-3"));
+        th.set_muted(c("text-2"));
+        th.set_subtle(c("text-3"));
         th.set_danger(c("danger"));
         th.set_on_accent(c("on-accent"));
         th.set_light(t.light);
@@ -1366,14 +1867,13 @@ impl UiState {
         th.set_accent(accent);
     }
 
-    pub fn on_cover(&mut self, w: &AppWindow, target: &CoverTarget, cover: &Cover) {
-        // Converted at most once (a cover often fills many rows); `Image` clones share pixels.
-        let image = std::cell::OnceCell::new();
-        let img = || image.get_or_init(|| to_image(cover)).clone();
+    pub fn on_cover(&mut self, w: &AppWindow, target: &CoverTarget, cover: &Artwork) {
+        let img = || cover.image.clone();
         let set_tiles = |model: &VecModel<TileData>, uri: &str| {
             for i in 0..model.row_count_() {
                 if let Some(mut row) = model.row(i)
                     && row.uri.as_str() == uri
+                    && row.artwork.as_str() == cover.url
                 {
                     row.image = img();
                     row.has_image = true;
@@ -1406,7 +1906,19 @@ impl UiState {
                     }
                 }
             }
-            CoverTarget::Page(id) if *id == self.page_id => {
+            CoverTarget::Thumbnail(index) => {
+                if let Some(mut row) = self.track_rows.row(*index)
+                    && row.artwork.as_str() == cover.url
+                    && !row.has_image
+                {
+                    row.has_image = true;
+                    row.image = img();
+                    self.track_rows.set_row(*index, row);
+                }
+            }
+            CoverTarget::Page(id)
+                if *id == self.page_id && self.page_image_url.as_deref() == Some(&cover.url) =>
+            {
                 w.set_page_image(img());
                 w.set_page_has_image(true);
                 self.page_rgb = Some(cover.accent);
@@ -1418,25 +1930,28 @@ impl UiState {
                     &self.search.artists,
                     &self.search.playlists,
                     &self.tile_rows,
+                    &self.artist_lists,
+                    &self.artist_matches,
+                    &self.library_rows,
                 ] {
                     set_tiles(model, uri);
                 }
                 let mut best = w.get_search_best();
-                if best.uri.as_str() == uri {
+                if best.uri.as_str() == uri && best.artwork.as_str() == cover.url {
                     best.image = img();
                     best.has_image = true;
                     w.set_search_best(best);
                 }
             }
-            CoverTarget::SearchTrack(url) => {
-                let urls: Vec<&str> = self
-                    .search
-                    .results
-                    .tracks
-                    .iter()
-                    .map(|t| t.image_url.as_deref().unwrap_or(""))
-                    .collect();
-                set_tracks(&self.search.tracks, &urls, url);
+            CoverTarget::SearchTrack(i) => {
+                if let Some(mut row) = self.search.tracks.row(*i)
+                    && row.artwork.as_str() == cover.url
+                    && !row.has_image
+                {
+                    row.image = img();
+                    row.has_image = true;
+                    self.search.tracks.set_row(*i, row);
+                }
             }
             CoverTarget::History(url) => {
                 let urls: Vec<&str> = self
@@ -1456,9 +1971,20 @@ impl UiState {
                 }
             }
             CoverTarget::Wrapped(url) => self.wrapped_cover(url, &img()),
-            CoverTarget::Deck(uri) if *uri == self.playing_uri => {
+            CoverTarget::Sleeve(original)
+                if w.get_track_has_image()
+                    && w.get_track_art_url().as_str() == original
+                    && self.playing.cover_url.as_ref() == Some(original)
+                    && cover.image.size().width > w.get_track_image().size().width =>
+            {
+                // A late response may only upgrade the matching sleeve. Keep
+                // the existing backdrop and accent, so playback never flashes.
                 w.set_track_image(img());
-                w.set_track_backdrop(backdrop(cover));
+            }
+            CoverTarget::Deck(uri) if *uri == self.playing_uri => {
+                w.set_track_art_url(cover.url.clone().into());
+                w.set_track_image(img());
+                w.set_track_backdrop(cover.backdrop.clone().unwrap_or_default());
                 w.set_track_has_image(true);
                 self.cover_rgb = Some(cover.accent);
                 if self.theme_accent.is_none() {
@@ -1484,6 +2010,10 @@ impl UiState {
         if let Some(q) = self.context_items.iter().find(|q| q.uri == track.uri) {
             fill(&mut track.title, &q.title);
             fill(&mut track.artists, &q.artists);
+            fill(&mut track.album, &q.album);
+            if track.cover_url.is_none() {
+                track.cover_url.clone_from(&q.cover_url);
+            }
             if track.duration_ms == 0 {
                 track.duration_ms = q.duration_ms;
             }
@@ -1512,6 +2042,11 @@ impl UiState {
         {
             return (t.album_uri.clone(), t.artist_uri.clone());
         }
+        if let Some(t) = self.context_items.iter().find(|t| t.uri == uri)
+            && (t.album_uri.is_some() || t.artist_uri.is_some())
+        {
+            return (t.album_uri.clone(), t.artist_uri.clone());
+        }
         let artist = self
             .store
             .entries
@@ -1524,14 +2059,20 @@ impl UiState {
 
     /// A click on the title (album) or the artist in the player bar.
     pub fn open_playing(&mut self, w: &AppWindow, artist: bool) -> Vec<Effect> {
-        let target = if artist {
+        let target = if artist
+            || (w.get_independent()
+                && self.playing_album.is_none()
+                && self.playing_artist.is_some())
+        {
             self.playing_artist.clone().map(PageRequest::Artist)
         } else {
             self.playing_album.clone().map(PageRequest::Album)
         };
         match target {
             Some(req) => self.open(w, req, true),
-            None if self.playing_uri.starts_with("spotify:track:") => {
+            None if self.playing_uri.starts_with("spotify:track:")
+                || (w.get_independent() && !self.playing_uri.is_empty()) =>
+            {
                 self.open_when_known = Some(artist);
                 if self.meta_pending {
                     Vec::new()
@@ -1583,7 +2124,7 @@ impl UiState {
             } else {
                 &self.playing_album
             };
-            if known.is_some() {
+            if known.is_some() || (w.get_independent() && self.playing_artist.is_some()) {
                 fx.extend(self.open_playing(w, artist));
             }
         }
@@ -1597,7 +2138,7 @@ impl UiState {
         if !had_cover && let Some(u) = t.cover_url.clone() {
             fx.push(Effect::Cover {
                 url: u,
-                size: 320,
+                size: DECK_SIDE,
                 target: CoverTarget::Deck(t.uri.clone()),
             });
         }
@@ -1650,12 +2191,14 @@ impl UiState {
         self.fill_known(&mut track);
         let track = &track;
         (self.playing_album, self.playing_artist) = self.known_links(&track.uri);
-        self.meta_pending = track.uri.starts_with("spotify:track:")
-            && (track.duration_ms == 0
-                || track.artists.is_empty()
-                || track.cover_url.is_none()
-                || self.playing_album.is_none()
-                || self.playing_artist.is_none());
+        w.set_track_liked(self.favorites.contains(&track.uri));
+        self.meta_pending = (w.get_independent() && self.playing_artist.is_none())
+            || track.uri.starts_with("spotify:track:")
+                && (track.duration_ms == 0
+                    || track.artists.is_empty()
+                    || track.cover_url.is_none()
+                    || self.playing_album.is_none()
+                    || self.playing_artist.is_none());
         let previous = std::mem::replace(&mut self.playing_uri, track.uri.clone());
         self.playing = track.clone();
         self.listened_ms = 0;
@@ -1695,7 +2238,7 @@ impl UiState {
         if let Some(u) = track.cover_url.clone() {
             fx.push(Effect::Cover {
                 url: u,
-                size: 320,
+                size: DECK_SIDE,
                 target: CoverTarget::Deck(track.uri.clone()),
             });
         }
@@ -1761,8 +2304,9 @@ impl UiState {
             self.since_save += 1;
             if self.since_save >= 15 {
                 let pos = u32::try_from(w.get_position_ms()).unwrap_or(0);
-                drop(self.save_resume(pos));
-                if let Some(r) = &self.store.resume {
+                self.since_save = 0;
+                if let Some(r) = &mut self.store.resume {
+                    r.position_ms = pos;
                     fx.push(Effect::SaveResume(Box::new(r.clone())));
                 }
             }
@@ -1872,19 +2416,22 @@ impl UiState {
     fn save_resume(&mut self, position_ms: u32) -> Effect {
         self.since_save = 0;
         let t = &self.playing;
-        let items: Vec<QueuedTrack> = self
-            .context_items
-            .iter()
-            .map(|q| QueuedTrack {
-                uri: q.uri.clone(),
-                title: q.title.clone(),
-                artists: q.artists.clone(),
-                duration_ms: q.duration_ms,
-            })
-            .collect();
-        let start = items.iter().position(|q| q.uri == t.uri).unwrap_or(0);
+        let items = self.context_items.clone();
+        let start = self
+            .queue
+            .wave
+            .as_ref()
+            .filter(|cursor| self.wave.is_some_and(|session| session.id == cursor.id))
+            .map(|cursor| cursor.index)
+            .filter(|&i| items.get(i).is_some_and(|q| q.uri == t.uri))
+            .or_else(|| items.iter().position(|q| q.uri == t.uri))
+            .unwrap_or(0);
         if !t.uri.is_empty() {
             self.store.resume = Some(Resume {
+                wave: self
+                    .wave
+                    .filter(|session| session.active)
+                    .map(|session| session.discover),
                 uri: t.uri.clone(),
                 title: t.title.clone(),
                 artists: t.artists.clone(),
@@ -1946,6 +2493,9 @@ impl UiState {
         w.set_position_ms(i32::try_from(r.position_ms).unwrap_or(0));
         w.set_play_view(PlayView::Paused);
         w.set_resume_pending(true);
+        if let Some(discover) = r.wave {
+            w.set_discover_more(discover);
+        }
         self.context = r.context.clone();
         self.mark_context(w);
         self.playing = TrackInfo {
@@ -1957,12 +2507,13 @@ impl UiState {
             cover_url: r.cover_url.clone(),
         };
         self.playing_uri = r.uri.clone();
+        w.set_track_liked(self.favorites.contains(&r.uri));
         let fx = r
             .cover_url
             .clone()
             .map(|u| Effect::Cover {
                 url: u,
-                size: 320,
+                size: DECK_SIDE,
                 target: CoverTarget::Deck(r.uri.clone()),
             })
             .into_iter()
@@ -1975,32 +2526,37 @@ impl UiState {
     /// the saved position. `None` = nothing to resume, toggle as usual.
     pub fn take_resume(&mut self) -> Option<Vec<Effect>> {
         let r = self.resume.take()?;
-        let mut items: Vec<QueueItem> = r
-            .items
-            .iter()
-            .map(|q| QueueItem {
-                uri: q.uri.clone(),
-                title: q.title.clone(),
-                artists: q.artists.clone(),
-                duration_ms: q.duration_ms,
-                cover_url: (q.uri == r.uri).then(|| r.cover_url.clone()).flatten(),
-            })
-            .collect();
+        let mut items = r.items;
         let mut start = r.start;
-        if !items.iter().any(|q| q.uri == r.uri) {
-            items = vec![QueueItem {
-                uri: r.uri.clone(),
-                title: r.title.clone(),
-                artists: r.artists.clone(),
-                duration_ms: r.duration_ms,
-                cover_url: r.cover_url.clone(),
-            }];
-            start = 0;
+        if !items.get(start).is_some_and(|q| q.uri == r.uri) {
+            if let Some(i) = items.iter().position(|q| q.uri == r.uri) {
+                start = i;
+            } else {
+                items = vec![QueueItem {
+                    uri: r.uri.clone(),
+                    title: r.title.clone(),
+                    artists: r.artists.clone(),
+                    album: r.album.clone(),
+                    duration_ms: r.duration_ms,
+                    cover_url: r.cover_url.clone(),
+                    ..Default::default()
+                }]
+                .into();
+                start = 0;
+            }
+        }
+        if items[start].cover_url.is_none() && r.cover_url.is_some() {
+            std::sync::Arc::make_mut(&mut items)[start].cover_url = r.cover_url;
         }
         self.context_items.clone_from(&items);
+        self.wave = r.wave.map(|discover| {
+            self.wave_seq = self.wave_seq.wrapping_add(1);
+            wave::Session::active(self.wave_seq, discover)
+        });
         self.playing_uri.clear();
         // One command: the track starts at the saved position, not first from its beginning.
         Some(vec![Effect::Player(PlayerCommand::PlayContext {
+            wave: self.wave.map(|session| session.id),
             items,
             start,
             name: r.context.title.clone(),
@@ -2153,6 +2709,24 @@ impl UiState {
                 )
             }),
             has_track.then(|| ("lyrics", "Текст песни".to_owned(), PaletteAction::Lyrics)),
+            has_track.then(|| {
+                let title = if w.get_listening() {
+                    "Свернуть плеер"
+                } else {
+                    "Развернуть плеер"
+                };
+                ("expand", title.to_owned(), PaletteAction::Listening)
+            }),
+            Some((
+                "drop",
+                if w.get_liquid_glass() {
+                    "Отключить Liquid Glass"
+                } else {
+                    "Включить Liquid Glass"
+                }
+                .to_owned(),
+                PaletteAction::Glass,
+            )),
             Some((
                 "mini",
                 if w.get_mini_open() {
@@ -2234,7 +2808,10 @@ impl UiState {
                 }
             }
             for (icon, title, a) in commands {
-                if matches(&title, &q) {
+                if matches(&title, &q)
+                    || (matches!(a, PaletteAction::Glass)
+                        && matches("стекло оформление классический", &q))
+                {
                     push(row(6, icon, &title, "Команда"), a);
                 }
             }
@@ -2243,7 +2820,17 @@ impl UiState {
                     4,
                     "search",
                     &format!("Искать «{}»", text.trim()),
-                    "Поиск по Spotify",
+                    if !w.get_independent() {
+                        "Поиск по Spotify"
+                    } else if w.get_navidrome() {
+                        "Поиск в Navidrome"
+                    } else if w.get_search_source() == 1 {
+                        "Мои файлы"
+                    } else if w.get_search_source() == 2 {
+                        "Поиск в YouTube Music"
+                    } else {
+                        "Поиск на Audius"
+                    },
                 ),
                 PaletteAction::Search(text.trim().to_owned()),
             );
@@ -2258,6 +2845,14 @@ impl UiState {
         let Some(action) = self.palette.get(index).cloned() else {
             return Vec::new();
         };
+        if matches!(
+            action,
+            PaletteAction::Page(_) | PaletteAction::Open(_) | PaletteAction::Search(_)
+        ) {
+            // The page can already be selected underneath the artwork.
+            w.set_listening(false);
+            w.set_lyrics_open(false);
+        }
         match action {
             PaletteAction::Page(p) => {
                 w.set_page(p);
@@ -2275,12 +2870,16 @@ impl UiState {
                 self.lyrics_opened(w)
             }
             PaletteAction::Shuffle => self.play_page(true),
-            PaletteAction::Mini => {
-                // Opening the window calls back into the UI state: do it after this call.
+            PaletteAction::Mini | PaletteAction::Glass | PaletteAction::Listening => {
+                // Window callbacks can borrow the UI state. Release it first.
                 let weak = w.as_weak();
                 slint::Timer::single_shot(std::time::Duration::ZERO, move || {
                     if let Some(w) = weak.upgrade() {
-                        w.invoke_toggle_mini();
+                        match action {
+                            PaletteAction::Glass => w.invoke_select_style(!w.get_liquid_glass()),
+                            PaletteAction::Listening => w.invoke_show_listening(),
+                            _ => w.invoke_toggle_mini(),
+                        }
                     }
                 });
                 Vec::new()
@@ -2298,42 +2897,62 @@ fn queue_item(t: &TrackItem) -> QueueItem {
         uri: t.uri.clone(),
         title: t.title.clone(),
         artists: t.artists.clone(),
+        album: t.album.clone(),
+        album_uri: t.album_uri.clone(),
+        artist_uri: t.artist_uri.clone(),
         duration_ms: t.duration_ms,
         cover_url: t.image_url.clone(),
     }
 }
 
 /// Playable tracks as a queue context starting at row `start` (first playable if `None`).
-fn context(
-    tracks: &[TrackItem],
+fn context<'a>(
+    tracks: impl IntoIterator<Item = &'a TrackItem>,
     start: Option<usize>,
     name: &str,
     shuffle: Option<bool>,
 ) -> Vec<Effect> {
-    if let Some(i) = start
-        && !tracks.get(i).is_some_and(|t| t.playable)
-    {
+    let tracks = tracks.into_iter();
+    let mut selected = None;
+    let mut items = Vec::with_capacity(tracks.size_hint().0);
+    for (i, t) in tracks.enumerate() {
+        if !t.playable {
+            continue;
+        }
+        if start == Some(i) {
+            selected = Some(items.len());
+        }
+        items.push(queue_item(t));
+    }
+    if items.is_empty() || (start.is_some() && selected.is_none()) {
         return Vec::new();
     }
-    let start_uri = start.map(|i| tracks[i].uri.as_str());
-    let items: Vec<QueueItem> = tracks
-        .iter()
-        .filter(|t| t.playable)
-        .map(queue_item)
-        .collect();
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let start = start_uri
-        .and_then(|u| items.iter().position(|q| q.uri == u))
-        .unwrap_or(0);
+    let start = selected.unwrap_or(0);
+    let items = items.into();
     vec![Effect::Player(PlayerCommand::PlayContext {
+        wave: None,
         items,
         start,
         name: name.to_owned(),
         shuffle,
         position_ms: 0,
     })]
+}
+
+fn provider(uri: &str) -> &'static str {
+    if uri.starts_with("spotify:") {
+        "Spotify"
+    } else if uri.starts_with("import:") {
+        "Импорт"
+    } else if uri.starts_with("nav:") {
+        "Navidrome"
+    } else if uri.starts_with("music:") {
+        "YouTube Music"
+    } else if uri.starts_with("audius:") {
+        "Audius"
+    } else {
+        "Мои файлы"
+    }
 }
 
 fn search_row(index: usize, t: &TrackItem, playing: &str) -> TrackData {
@@ -2363,13 +2982,157 @@ pub fn link_target(text: &str) -> Option<LinkTarget> {
     })
 }
 
+// Do not label the first song's album as the top match for an arbitrary query.
+// A song query should show the songs directly. Artist and album queries get
+// one horizontal, actionable entry above them.
+fn prominent(results: &SearchResults, query: &str) -> Option<Tile> {
+    let q = norm(query);
+    let primary = results
+        .artists
+        .iter()
+        .chain(&results.albums)
+        .chain(&results.playlists)
+        .find(|t| norm(&t.title) == q);
+    if let Some(t) = primary {
+        return Some(t.clone());
+    }
+    if results.tracks.first().is_some_and(|t| norm(&t.title) == q) {
+        return None;
+    }
+    if results.tracks.is_empty() {
+        return results
+            .artists
+            .first()
+            .or_else(|| results.albums.first())
+            .or_else(|| results.playlists.first())
+            .cloned();
+    }
+    let artist = results.artists.first()?;
+    let name = norm(&artist.title);
+    let matches = results
+        .tracks
+        .iter()
+        .take(6)
+        .filter(|t| t.artist_uri.as_ref() == Some(&artist.uri))
+        .count();
+    (name.starts_with(&q) || (matches >= 3 && q.split_whitespace().count() == 1))
+        .then(|| artist.clone())
+}
+
 const SEARCH_IDLE: &str = "Найдите трек, альбом, исполнителя или вставьте ссылку";
 
+fn remember_query(items: &mut Vec<String>, query: &str) {
+    let query = query.trim();
+    if query.is_empty()
+        || query.chars().count() > 96
+        || query.contains(['/', '\\', '?', '='])
+        || query.chars().any(char::is_control)
+    {
+        return;
+    }
+    let key = norm(query);
+    items.retain(|q| norm(q) != key);
+    items.insert(0, query.to_owned());
+    items.truncate(5);
+}
+
+impl SearchState {
+    // Capture the source together with the text. A queued file search must
+    // never turn into an online request if the user switches filters.
+    fn request(&self, w: &AppWindow, kind: Option<SearchKind>, offset: u32) -> Effect {
+        use tonearm_core::catalog::Action;
+        let query = self.query.clone();
+        let cmd = match w.get_search_source() {
+            1 => LibraryCommand::Catalog(Action::SearchFiles {
+                query,
+                kind,
+                offset,
+            }),
+            2 => LibraryCommand::Catalog(Action::SearchMusic(query)),
+            3 => LibraryCommand::Catalog(Action::SearchAll {
+                id: self.generation,
+                query,
+                stream_music: w.get_music_available(),
+            }),
+            _ => LibraryCommand::Search {
+                query,
+                kind,
+                offset,
+            },
+        };
+        Effect::Search(cmd)
+    }
+
+    pub fn busy(&mut self, w: &AppWindow) {
+        self.loading_more = false;
+        w.set_search_loading_more(false);
+        w.set_search_hint("".into());
+        let message = "Медиатека занята. Повторите поиск.";
+        if self.results.is_empty() {
+            w.set_search_status(message.into());
+            w.set_search_status_error(true);
+        } else {
+            w.set_notice(message.into());
+            w.set_notice_is_error(true);
+        }
+    }
+
+    fn recent(&mut self, w: &AppWindow) -> &mut Vec<String> {
+        &mut self.recent[w.get_search_source().clamp(0, 3) as usize]
+    }
+
+    fn remember(&mut self, w: &AppWindow) {
+        if w.get_independent() && !self.results.is_empty() && !w.get_search_status_error() {
+            let query = self.query.clone();
+            remember_query(self.recent(w), &query);
+        }
+    }
+
+    fn show_recent(&mut self, w: &AppWindow) {
+        let rows: Vec<slint::SharedString> =
+            self.recent(w).iter().map(|q| q.as_str().into()).collect();
+        w.set_recent_queries(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
 impl UiState {
+    pub fn forget_query(&mut self, w: &AppWindow, index: i32) {
+        let items = self.search.recent(w);
+        if index == -1 {
+            items.clear();
+        } else if let Ok(i) = usize::try_from(index)
+            && i < items.len()
+        {
+            items.remove(i);
+        }
+        self.search.show_recent(w);
+    }
+
+    pub fn reset_search(&mut self, w: &AppWindow) -> Vec<Effect> {
+        self.search.generation = self.search.generation.wrapping_add(1);
+        w.set_source_progress("".into());
+        self.search.show_recent(w);
+        self.search.query.clear();
+        self.search.best = None;
+        self.set_search_results(w, SearchResults::default());
+        w.set_search_tab(0);
+        w.set_search_status_error(false);
+        w.set_search_hint("".into());
+        w.set_search_status(
+            if w.get_search_source() == 1 {
+                "Поиск по добавленным файлам"
+            } else {
+                "Введите название трека или имя исполнителя"
+            }
+            .into(),
+        );
+        self.search_edited(w, &w.get_search_query())
+    }
+
     /// The query changed (typing). Links are not searched: Enter opens them.
     pub fn search_edited(&mut self, w: &AppWindow, text: &str) -> Vec<Effect> {
         let query = text.trim().to_owned();
-        if link_target(&query).is_some() {
+        if !w.get_independent() && link_target(&query).is_some() {
             self.search.query.clear();
             w.set_search_hint("Enter: открыть ссылку".into());
             return Vec::new();
@@ -2377,14 +3140,39 @@ impl UiState {
         if query == self.search.query {
             return Vec::new();
         }
+        if query.is_empty() && w.get_independent() {
+            self.search.remember(w);
+            self.search.show_recent(w);
+            w.set_search_tab(0);
+        }
+        if w.get_independent() && !self.search.results.is_empty() {
+            self.search.best = None;
+            self.set_search_results(w, SearchResults::default());
+        }
+        self.search.generation = self.search.generation.wrapping_add(1);
+        w.set_source_progress("".into());
         self.search.query.clone_from(&query);
         self.search.loading_more = false;
         w.set_search_loading_more(false);
         if query.is_empty() {
             self.set_search_results(w, SearchResults::default());
             w.set_search_hint("".into());
-            w.set_search_status(SEARCH_IDLE.into());
+            w.set_search_status(
+                if !w.get_independent() {
+                    SEARCH_IDLE
+                } else if w.get_search_source() == 1 {
+                    "Поиск по добавленным файлам"
+                } else {
+                    "Введите название трека или имя исполнителя"
+                }
+                .into(),
+            );
             w.set_search_status_error(false);
+            if w.get_independent() {
+                return vec![Effect::Library(LibraryCommand::Catalog(
+                    tonearm_core::catalog::Action::CancelSearch,
+                ))];
+            }
             return Vec::new();
         }
         if self.search.results.is_empty() {
@@ -2392,15 +3180,32 @@ impl UiState {
             w.set_search_status_error(false);
         }
         w.set_search_hint("Ищем…".into());
-        vec![Effect::Search {
-            query,
-            kind: None,
-            offset: 0,
-        }]
+        vec![self.search.request(w, None, 0)]
     }
 
     /// Enter: open a pasted link.
     pub fn search_accepted(&mut self, w: &AppWindow, text: &str) -> Vec<Effect> {
+        if w.get_independent() {
+            if text.trim() != self.search.query || w.get_search_status_error() {
+                return self.reset_search(w);
+            }
+            let r = &self.search.results;
+            let target = match w.get_search_tab() {
+                2 => r.albums.first(),
+                3 => r.artists.first(),
+                4 => r.playlists.first(),
+                _ if !r.tracks.is_empty() => return self.search_play(w, 0),
+                _ => r
+                    .albums
+                    .first()
+                    .or_else(|| r.artists.first())
+                    .or_else(|| r.playlists.first()),
+            };
+            return target
+                .map(|t| request_from(kind_code(t.kind), t.uri.clone()))
+                .map(|req| self.open(w, req, true))
+                .unwrap_or_default();
+        }
         match link_target(text) {
             Some(LinkTarget::Play(uri)) => vec![Effect::Player(PlayerCommand::Load(uri))],
             Some(LinkTarget::Open(req)) => self.open(w, req, true),
@@ -2428,39 +3233,42 @@ impl UiState {
         };
         self.search.loading_more = true;
         w.set_search_loading_more(true);
-        vec![Effect::Search {
-            query: self.search.query.clone(),
-            kind: Some(kind),
-            offset: u32::try_from(loaded).unwrap_or(u32::MAX),
-        }]
+        vec![
+            self.search
+                .request(w, Some(kind), u32::try_from(loaded).unwrap_or(u32::MAX)),
+        ]
     }
 
-    pub fn search_play(&mut self, index: usize) -> Vec<Effect> {
+    pub fn search_play(&mut self, w: &AppWindow, index: usize) -> Vec<Effect> {
+        if index < self.search.results.tracks.len() {
+            self.search.remember(w);
+        }
         let name = format!("Поиск: {}", self.search.query);
-        let tracks = self.search.results.tracks.clone();
-        self.start_context(&tracks, Some(index), &name, None, Context::default())
+        let fx = context(&self.search.results.tracks, Some(index), &name, None);
+        self.activate(fx, Context::default())
     }
 
-    fn on_search(&mut self, w: &AppWindow, offset: u32, page: SearchResults) -> Vec<Effect> {
+    fn on_search(
+        &mut self,
+        w: &AppWindow,
+        kind: Option<SearchKind>,
+        offset: u32,
+        mut page: SearchResults,
+    ) -> Vec<Effect> {
         w.set_search_hint("".into());
         self.search.loading_more = false;
         w.set_search_loading_more(false);
-        let new_tiles: Vec<Tile> = page
-            .albums
-            .iter()
-            .chain(&page.artists)
-            .chain(&page.playlists)
-            .cloned()
-            .collect();
-        let mut track_urls: Vec<String> = page
-            .tracks
-            .iter()
-            .filter_map(|t| t.image_url.clone())
-            .collect();
         let results = if offset == 0 {
             page
         } else {
             let mut all = std::mem::take(&mut self.search.results);
+            if let Some(k) = kind {
+                for (i, flag) in page.more.iter_mut().enumerate() {
+                    if i != k.index() {
+                        *flag = all.more[i];
+                    }
+                }
+            }
             all.extend(page);
             all
         };
@@ -2471,29 +3279,32 @@ impl UiState {
             w.set_search_status("".into());
         }
         if offset == 0 {
-            self.search.best = results.best(&self.search.query);
+            self.search.best = if w.get_independent() {
+                prominent(&results, &self.search.query)
+            } else {
+                results.best(&self.search.query)
+            };
+            w.set_search_pinned(
+                self.search
+                    .best
+                    .as_ref()
+                    .is_some_and(|b| self.pins.iter().any(|t| t.uri == b.uri)),
+            );
         }
         self.set_search_results(w, results);
-        let mut fx: Vec<Effect> = new_tiles
+        // The overview only constructs a handful of rows. These and the
+        // virtualized list request their own covers as they appear.
+        self.search
+            .best
             .iter()
-            .chain(self.search.best.iter())
             .filter_map(|t| {
-                t.image_url.as_ref().map(|u| Effect::Cover {
-                    url: u.clone(),
+                t.image_url.as_ref().map(|url| Effect::Cover {
+                    url: url.clone(),
                     size: 240,
                     target: CoverTarget::Search(t.uri.clone()),
                 })
             })
-            .collect();
-        fx.dedup_by(|a, b| matches!((a, b), (Effect::Cover { url: x, .. }, Effect::Cover { url: y, .. }) if x == y));
-        track_urls.sort();
-        track_urls.dedup();
-        fx.extend(track_urls.into_iter().map(|u| Effect::Cover {
-            url: u.clone(),
-            size: 96,
-            target: CoverTarget::SearchTrack(u),
-        }));
-        fx
+            .collect()
     }
 
     fn set_search_results(&mut self, w: &AppWindow, r: SearchResults) {
@@ -2508,14 +3319,13 @@ impl UiState {
                 .enumerate()
                 .map(|(i, t)| {
                     let mut row = search_row(i, t, &self.playing_uri);
-                    if let Some(old) = self
-                        .search
-                        .results
-                        .tracks
-                        .iter()
-                        .position(|o| o.uri == t.uri)
-                        .and_then(|j| old_tracks.get(j))
-                        .filter(|o| o.has_image)
+                    if w.get_search_source() == 3 {
+                        row.provider = provider(&t.uri).into();
+                    }
+                    row.liked = self.favorites.contains(&t.uri);
+                    if let Some(old) = old_tracks
+                        .get(i)
+                        .filter(|o| o.has_image && o.artwork == row.artwork)
                     {
                         row.image = old.image.clone();
                         row.has_image = true;
@@ -2532,9 +3342,23 @@ impl UiState {
                 .iter()
                 .map(|t| {
                     old.iter()
-                        .find(|o| o.uri.as_str() == t.uri && o.has_image)
+                        .find(|o| {
+                            o.uri.as_str() == t.uri
+                                && o.artwork.as_str() == t.image_url.as_deref().unwrap_or_default()
+                                && o.has_image
+                        })
                         .cloned()
-                        .unwrap_or_else(|| tile_data(t))
+                        .unwrap_or_else(|| {
+                            let mut row = tile_data(t);
+                            if w.get_search_source() == 3 {
+                                row.subtitle = if t.subtitle.is_empty() {
+                                    provider(&t.uri).into()
+                                } else {
+                                    format!("{} · {}", provider(&t.uri), t.subtitle).into()
+                                };
+                            }
+                            row
+                        })
                 })
                 .collect();
             model.set_vec(rows);
@@ -2544,8 +3368,11 @@ impl UiState {
         keep(&s.playlists, &r.playlists);
         match &s.best {
             Some(b) => {
+                w.set_best_provider(provider(&b.uri).into());
                 let current = w.get_search_best();
-                if current.uri.as_str() != b.uri {
+                if current.uri.as_str() != b.uri
+                    || current.artwork.as_str() != b.image_url.as_deref().unwrap_or_default()
+                {
                     w.set_search_best(tile_data(b));
                 }
                 w.set_search_has_best(true);
@@ -2711,6 +3538,35 @@ fn lyric_rows(lines: &[LyricLine]) -> Vec<LyricRow> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn recent_queries_are_short_deduplicated_and_skip_links() {
+        let mut items = Vec::new();
+        for q in [
+            "Трек",
+            "Рок",
+            "Поп",
+            "Хаски",
+            "Альбом",
+            "Озёра",
+            "  ХАСКИ  ",
+        ] {
+            remember_query(&mut items, q);
+        }
+        assert_eq!(items, ["ХАСКИ", "Озёра", "Альбом", "Поп", "Рок"]);
+        let kept = items.clone();
+        for q in [
+            " ",
+            "https://example.net/watch",
+            "a?b",
+            "/tmp/file",
+            "D:\\song.mp3",
+            &"ю".repeat(100),
+        ] {
+            remember_query(&mut items, q);
+        }
+        assert_eq!(items, kept);
+    }
+
+    #[test]
     fn sync_rows_updates_in_place() {
         use slint::Model as _;
         let m = slint::VecModel::from(vec![1, 2, 3, 4]);
@@ -2755,6 +3611,92 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn playback_uses_the_selected_occurrence_and_skips_unavailable_rows() {
+        let playable = TrackItem {
+            uri: "file:///repeat.mp3".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let tracks = [playable.clone(), TrackItem::default(), playable];
+        assert!(context(&tracks, Some(1), "list", None).is_empty());
+        assert!(context(&tracks, Some(4), "list", None).is_empty());
+        let effects = context(&tracks, Some(2), "list", None);
+        let [Effect::Player(PlayerCommand::PlayContext { items, start, .. })] = &effects[..] else {
+            panic!("expected a queue");
+        };
+        assert_eq!((*start, items.len()), (1, 2));
+    }
+
+    #[test]
+    fn wave_resume_keeps_mode_and_the_playing_occurrence() {
+        let t = QueueItem {
+            uri: "file:///song.mp3".into(),
+            ..Default::default()
+        };
+        let mut st = UiState {
+            wave: Some(wave::Session::active(7, true)),
+            context_items: vec![t.clone(), t.clone()].into(),
+            ..Default::default()
+        };
+        st.playing.uri.clone_from(&t.uri);
+        st.queue.wave = Some(tonearm_player::WaveCursor {
+            id: 7,
+            index: 1,
+            items: st.context_items.clone(),
+        });
+        st.save_resume(8000);
+        let mut restored = UiState {
+            resume: st.store.resume,
+            ..Default::default()
+        };
+        let effects = restored.take_resume().unwrap();
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Player(PlayerCommand::PlayContext {
+                wave: Some(_),
+                start: 1,
+                position_ms: 8000,
+                ..
+            })]
+        ));
+        assert!(restored.wave.unwrap().discover);
+    }
+
+    #[test]
+    fn saving_large_playlists_reuses_the_queue() {
+        let mut state = UiState::default();
+        let tracks: Vec<_> = (0..10_000)
+            .map(|i| TrackItem {
+                uri: format!("file:///Music/Album/Song-{i}.flac"),
+                title: format!("Запись {i}"),
+                artists: "Исполнитель".into(),
+                album: "Альбом".into(),
+                playable: true,
+                ..Default::default()
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let effects = state.start_context(&tracks, Some(9_000), "list", None, Context::default());
+        let queued = start.elapsed();
+        let [Effect::Player(PlayerCommand::PlayContext { items, .. })] = &effects[..] else {
+            panic!("expected a queue");
+        };
+        assert!(std::sync::Arc::ptr_eq(items, &state.context_items));
+        state.playing.uri.clone_from(&items[9000].uri);
+        let start = std::time::Instant::now();
+        let Effect::Save(snapshot) = state.save_resume(15_000) else {
+            panic!("expected save")
+        };
+        let saved = start.elapsed();
+        let resume = snapshot.resume.unwrap();
+        assert_eq!(resume.start, 9_000);
+        assert!(std::sync::Arc::ptr_eq(items, &resume.items));
+        if std::env::var_os("TONEARM_FRAME_TIMES").is_some() {
+            eprintln!("10k tracks, queue {queued:?}, resume snapshot {saved:?}");
+        }
+    }
 
     #[test]
     fn plays_are_declined() {

@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub mode: Mode,
+    pub navidrome: NavidromeSettings,
     pub spotify: SpotifySettings,
     pub audio: AudioSettings,
     pub effects: EffectsSettings,
@@ -18,6 +20,24 @@ pub struct Settings {
     pub player: PlayerSettings,
     pub update: UpdateSettings,
     pub lastfm: LastFmSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Spotify,
+    Navidrome,
+    #[default]
+    #[serde(other)]
+    Free,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NavidromeSettings {
+    pub url: String,
+    /// Empty when the user chose an API key.
+    pub username: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +167,10 @@ pub struct UiSettings {
     /// Colour theme: a built-in id (`graphite`, `light`…) or `file:<name>.toml` from the
     /// themes folder. Unknown ids fall back to the default.
     pub theme: String,
+    /// Window material is independent of the selected colour theme.
+    pub liquid_glass: bool,
+    /// Keep a more opaque backing behind text in Liquid Glass.
+    pub reduce_transparency: bool,
     /// Lyrics lit word by word (adds NetEase, an unofficial source) instead of line by line.
     pub lyrics_words: bool,
     /// Album art behind the lyrics: 0 off, 1 subtle, 2 vivid.
@@ -179,6 +203,8 @@ impl Default for UiSettings {
         Self {
             notifications: true,
             theme: "graphite".into(),
+            liquid_glass: false,
+            reduce_transparency: false,
             lyrics_words: false,
             lyrics_backdrop: 1,
             lyrics_layout: 0,
@@ -291,6 +317,28 @@ mod tests {
         s.ui.notifications = false;
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
+    }
+
+    #[test]
+    fn glass_preserves_existing_colour_themes_and_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ui]\ntheme = 'file:sky.toml'\nlyrics_words = true\n",
+        )
+        .unwrap();
+        let mut settings = Settings::load_from(&path);
+        assert!(!settings.ui.liquid_glass && !settings.ui.reduce_transparency);
+        for enabled in [true, false, true] {
+            settings.ui.liquid_glass = enabled;
+            settings.ui.reduce_transparency = true;
+            settings.save_to(&path).unwrap();
+            settings = Settings::load_from(&path);
+            assert_eq!(settings.ui.liquid_glass, enabled);
+            assert_eq!(settings.ui.theme, "file:sky.toml");
+            assert!(settings.ui.lyrics_words && settings.ui.reduce_transparency);
+        }
     }
 
     #[test]

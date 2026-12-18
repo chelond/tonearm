@@ -5,6 +5,15 @@
 # in an encrypted file (~/.local/share/tonearm/secrets, mode 0600).
 # The settings page writes this file too; unknown or broken values fall back to defaults.
 
+# Saved by the mode picker. --free, --spotify and --navidrome override it for one launch.
+mode = "free"          # free | spotify | navidrome
+
+[navidrome]
+# Connect in the application first. Keep passwords and API keys out of this file.
+url = ""
+username = ""          # blank for API key authentication
+
+# Only used in Spotify mode.
 [spotify]
 # Own app from https://developer.spotify.com/dashboard for the Web API (PKCE, no secret).
 # Use it when the shared client id hits "rate limited" (429). See README.
@@ -12,6 +21,7 @@
 client_id = ""
 
 [audio]
+# Bitrate, normalisation and gapless are for the built-in Spotify engine.
 bitrate = 320          # 96 | 160 | 320
 normalisation = false
 gapless = true         # preload the next track
@@ -23,6 +33,8 @@ max_size_mb = 512      # covers; the settings page offers 128 | 256 | 512 | 1024
 [ui]
 notifications = true   # notify on track change while the window is in the background
 theme = "graphite"     # graphite, midnight, oled, forest, sakura, synthwave, light, sand, or "file:<name>.toml"
+liquid_glass = false   # floating, translucent panes, independent of the colour theme
+reduce_transparency = false  # higher contrast behind the content in Liquid Glass
 
 [lastfm]
 scrobble = true        # send plays to Last.fm once signed in (Settings → Last.fm)

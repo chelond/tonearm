@@ -1,9 +1,15 @@
 // No console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod art;
+mod catalog;
+mod glass;
+#[cfg(all(test, target_os = "linux"))]
+mod headless;
 mod history;
 mod lyrics_offsets;
 mod mini;
+mod modes;
 mod os_media;
 mod ru;
 mod smart;
@@ -37,6 +43,34 @@ slint::include_modules!();
 const NOTICE_SECS: u32 = 5;
 /// The library is fetched again on coming back to the window, at most this often.
 const LIBRARY_REFRESH: Duration = Duration::from_secs(300);
+
+enum QueueClick {
+    Local(PlayerCommand),
+    Remote(ConnectCommand),
+}
+
+fn queue_click(
+    device: Option<String>,
+    upcoming: &[tonearm_player::QueueItem],
+    row: i32,
+) -> Option<QueueClick> {
+    let index = usize::try_from(row).ok()?;
+    upcoming.get(index)?;
+    Some(match device {
+        None => QueueClick::Local(PlayerCommand::JumpTo(index)),
+        // The panel shows our upcoming tracks, not the device's queue. Start
+        // a known sequence at the clicked URI rather than skipping remotely.
+        Some(device_id) => QueueClick::Remote(ConnectCommand::PlayOn {
+            device_id,
+            uris: upcoming[index..]
+                .iter()
+                .map(|item| item.uri.clone())
+                .collect(),
+            offset: 0,
+            position_ms: 0,
+        }),
+    })
+}
 
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
@@ -229,6 +263,7 @@ struct Senders {
     remote: Arc<Mutex<Option<String>>>,
     remote_playing: Arc<AtomicBool>,
     covers: Arc<CoverCache>,
+    cover_jobs: Arc<tokio::sync::Semaphore>,
     /// What `config.toml` holds; the settings page edits it.
     settings: Arc<Mutex<Settings>>,
     /// A clipboard watch for the Soloist key is running.
@@ -260,7 +295,7 @@ impl Senders {
         if new.effects != current.effects {
             self.local(PlayerCommand::Effects(effects_options(&new)));
         }
-        if new.player != current.player {
+        if !w.get_independent() && new.player != current.player {
             if new.player.soloist {
                 self.start_soloist();
             } else {
@@ -423,7 +458,7 @@ impl Senders {
                         ..
                     } => ConnectCommand::PlayOn {
                         device_id,
-                        uris: items.into_iter().map(|i| i.uri).collect(),
+                        uris: items.iter().map(|i| i.uri.clone()).collect(),
                         offset: start,
                         position_ms,
                     },
@@ -483,32 +518,22 @@ impl Senders {
         for fx in effects {
             match fx {
                 Effect::Open(req) => {
-                    if self.library.try_send(LibraryCommand::Open(req)).is_err() {
-                        tracing::warn!("library busy");
+                    let sent = self.library.try_send(LibraryCommand::Open(req)).is_ok();
+                    if let Some(w) = self.window.upgrade() {
+                        if !sent {
+                            w.set_page_loading(false);
+                            w.set_page_error("Медиатека занята. Повторите запрос.".into());
+                        } else {
+                            ui_state::with(UiState::page_requested);
+                        }
                     }
                 }
                 Effect::Player(cmd) => self.player(cmd),
-                Effect::SetSaved { uri, saved } => {
-                    if self
-                        .library
-                        .try_send(LibraryCommand::SetSaved { uri, saved })
-                        .is_err()
+                Effect::Search(cmd) => {
+                    if self.library.try_send(cmd).is_err()
+                        && let Some(w) = self.window.upgrade()
                     {
-                        tracing::warn!("library backend busy");
-                    }
-                }
-                Effect::Search {
-                    query,
-                    kind,
-                    offset,
-                } => {
-                    let cmd = LibraryCommand::Search {
-                        query,
-                        kind,
-                        offset,
-                    };
-                    if self.library.try_send(cmd).is_err() {
-                        tracing::warn!("library busy, search dropped");
+                        ui_state::with(|st| st.search.busy(&w));
                     }
                 }
                 Effect::Cover { url, size, target } => self.load_cover(url, size, target),
@@ -630,43 +655,7 @@ impl Senders {
             clippy::cast_precision_loss
         )]
         let size = ((size as f32) * scale).round() as u32;
-        let senders = self.clone();
-        let covers = Arc::clone(&self.covers);
-        let weak = self.window.clone();
-        #[cfg(debug_assertions)]
-        if let Some(seed) = url.strip_prefix("preview:") {
-            let cover = preview_cover(seed, size.min(400));
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = weak.upgrade() {
-                    ui_state::with(|st| st.on_cover(&w, &target, &cover));
-                }
-            });
-            return;
-        }
-        self.rt.spawn(async move {
-            match covers.get(&url, size).await {
-                Ok(cover) => {
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(w) = weak.upgrade() {
-                            ui_state::with(|st| st.on_cover(&w, &target, &cover));
-                        }
-                    });
-                }
-                Err(e) => {
-                    tracing::info!(%e, %url, "cover not loaded");
-                    // The player's cover for the playing track failed: try the album's.
-                    if let CoverTarget::Deck(uri) = target {
-                        let s = senders;
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(w) = weak.upgrade() {
-                                let fx = ui_state::with(|st| st.deck_cover_failed(&w, &uri, &url));
-                                s.run(fx);
-                            }
-                        });
-                    }
-                }
-            }
-        });
+        art::request(self, url, size, target);
     }
 }
 
@@ -677,7 +666,7 @@ fn forward<E: Send + 'static>(
     weak: slint::Weak<AppWindow>,
     senders: Senders,
     apply: fn(&AppWindow, &Senders, E),
-) {
+) -> tokio::task::JoinHandle<()> {
     rt.spawn(async move {
         while let Some(event) = rx.recv().await {
             let weak = weak.clone();
@@ -688,7 +677,7 @@ fn forward<E: Send + 'static>(
                 }
             });
         }
-    });
+    })
 }
 
 fn apply_auth(w: &AppWindow, s: &Senders, event: Event) {
@@ -773,6 +762,9 @@ fn apply_player_event(w: &AppWindow, s: &Senders, event: PlayerEvent) {
         }
         PlayerEvent::Queue(q) => {
             ui_state::with(|st| st.on_queue(w, &q));
+            if let Some(request) = ui_state::with(|st| st.refill_wave(w)) {
+                s.request_wave(request);
+            }
             let repeat = match q.repeat {
                 RepeatMode::Off => 0,
                 RepeatMode::All => 1,
@@ -796,6 +788,10 @@ fn apply_player_event(w: &AppWindow, s: &Senders, event: PlayerEvent) {
             os_media::on_volume(percent);
             w.set_volume_level(i32::from(percent));
             s.remember_player(|p| p.volume = percent);
+        }
+        PlayerEvent::Notice(text) => {
+            w.set_notice(text.into());
+            w.set_notice_is_error(false);
         }
         PlayerEvent::Error(text) => {
             w.set_notice(text.into());
@@ -889,12 +885,20 @@ fn apply_connect(w: &AppWindow, s: &Senders, event: ConnectEvent) {
             });
             s.run(fx);
         }
-        ConnectEvent::Released { uri, position_ms } => {
+        ConnectEvent::Released {
+            uri,
+            position_ms,
+            was_playing,
+        } => {
             s.set_remote(None);
             s.remote_playing.store(false, Ordering::Relaxed);
             w.set_remote_name("".into());
             if let Some(uri) = uri {
-                s.local(PlayerCommand::PlayAt { uri, position_ms });
+                s.local(PlayerCommand::PlayAt {
+                    uri,
+                    position_ms,
+                    start_playing: was_playing,
+                });
             }
         }
         ConnectEvent::HandoffFailed(text) => {
@@ -952,6 +956,17 @@ fn apply_library(w: &AppWindow, s: &Senders, event: LibraryEvent) {
         )
     {
         return;
+    }
+    match event {
+        LibraryEvent::Catalog(status) => return catalog::status(w, s, status),
+        LibraryEvent::ServerStatus(status) => return catalog::server_status(w, s, status),
+        LibraryEvent::ImportFinished(result) => {
+            if result.is_ok() {
+                ui_state::with(|st| st.clear_collection_cache());
+            }
+            return catalog::finish_import(w, result);
+        }
+        _ => {}
     }
     let fx = ui_state::with(|st| st.on_library(w, event));
     s.run(fx);
@@ -1111,7 +1126,7 @@ fn show_settings(w: &AppWindow, s: &Settings) {
     w.set_set_cache(i32::try_from(cache).unwrap_or(2));
     w.set_set_engine(i32::from(s.player.soloist));
     w.set_set_update_check(i32::from(s.update.check));
-    w.set_effects_supported(effects::supported());
+    w.set_effects_supported(w.get_independent() || effects::supported());
     let names: Vec<slint::SharedString> = effects::PRESETS
         .iter()
         .map(|p| p.name.into())
@@ -1129,6 +1144,11 @@ fn show_settings(w: &AppWindow, s: &Settings) {
     w.set_set_visualizer(i32::from(s.effects.visualizer));
     w.set_set_scrobble(i32::from(s.lastfm.scrobble));
     w.set_smart_collapsed(s.ui.smart_collapsed);
+    w.set_liquid_glass(s.ui.liquid_glass);
+    w.set_reduce_transparency(s.ui.reduce_transparency);
+    if s.ui.liquid_glass {
+        w.invoke_prepare_glass();
+    }
 }
 
 /// The settings page → Settings (keeps what the page does not show, like the Client ID).
@@ -1145,6 +1165,8 @@ fn read_settings(w: &AppWindow, mut s: Settings) -> Settings {
         .min(2);
     s.ui.lyrics_layout = u8::try_from(w.get_set_lyrics_layout()).unwrap_or(0).min(1);
     s.ui.theme = w.get_theme_id().to_string();
+    s.ui.liquid_glass = w.get_liquid_glass();
+    s.ui.reduce_transparency = w.get_reduce_transparency();
     s.cache.max_size_mb = CACHE_SIZES_MB[pick(w.get_set_cache(), CACHE_SIZES_MB.len())];
     s.player.soloist = w.get_set_engine() == 1;
     s.update.check = w.get_set_update_check() != 0;
@@ -1167,6 +1189,19 @@ fn read_settings(w: &AppWindow, mut s: Settings) -> Settings {
 }
 
 fn main() -> std::process::ExitCode {
+    if let Some(flag) = std::env::args_os().nth(1) {
+        if flag == "--version" || flag == "-V" {
+            println!("Tonearm {}", env!("CARGO_PKG_VERSION"));
+            return std::process::ExitCode::SUCCESS;
+        }
+        if flag == "--help" || flag == "-h" {
+            println!(
+                "Tonearm {}\n\n  tonearm [ПАПКА | ФАЙЛ]…   Открыть плеер и добавить музыку\n  tonearm --play ФАЙЛ…       Сразу воспроизвести файлы\n  tonearm --free            Слушать без аккаунта\n  tonearm --spotify         Войти через Spotify\n  tonearm --navidrome       Открыть Navidrome\n  tonearm --version         Версия программы",
+                env!("CARGO_PKG_VERSION")
+            );
+            return std::process::ExitCode::SUCCESS;
+        }
+    }
     init_logging();
     install_panic_hook();
     tracing::info!(
@@ -1174,7 +1209,7 @@ fn main() -> std::process::ExitCode {
         os = std::env::consts::OS,
         "starting"
     );
-    match run() {
+    match run(|window, _| window.run()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             report_fatal(&e.to_string());
@@ -1184,15 +1219,11 @@ fn main() -> std::process::ExitCode {
 }
 
 #[allow(clippy::too_many_lines)]
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // Prefer the lightweight software renderer unless the user overrides it via SLINT_BACKEND.
-    if std::env::var_os("SLINT_BACKEND").is_none() {
-        slint::BackendSelector::new()
-            .backend_name("winit".into())
-            .renderer_name("software".into())
-            .select()?;
-    }
-
+fn run(
+    show: impl FnOnce(&AppWindow, &Senders) -> Result<(), slint::PlatformError>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Let winit select the accelerated renderer and fall back to software
+    // where needed. SLINT_BACKEND=winit-software remains an explicit override.
     // The backend runs on its own tokio runtime; the Slint event loop owns the main thread.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -1215,13 +1246,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Remember where the binary is and drop leftovers of the last update.
     tonearm_core::update::init();
     let settings = Settings::load();
-    tonearm_core::library::use_own_client_id(
-        &settings.spotify.client_id,
-        tonearm_core::system_store(),
-    );
+    let startup = modes::startup(&settings);
+    let independent = startup.mode != tonearm_core::config::Mode::Spotify;
+    if !independent {
+        tonearm_core::library::use_own_client_id(
+            &settings.spotify.client_id,
+            tonearm_core::system_store(),
+        );
+    }
     let window = AppWindow::new()?;
+    window.set_independent(independent);
+    window.set_navidrome(startup.server.is_some());
     ui_state::init(&window);
     ui_state::wrapped_rows(&window);
+    glass::install(&window, runtime.handle());
+    window.on_listening_backdrop(art::listening_backdrop);
     show_settings(&window, &settings);
     // TONEARM_THEME=<id> overrides the saved theme (screenshots of every theme).
     let theme = std::env::var("TONEARM_THEME").unwrap_or_else(|_| settings.ui.theme.clone());
@@ -1238,13 +1277,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         remote: Arc::new(Mutex::new(None)),
         remote_playing: Arc::new(AtomicBool::new(false)),
         library: lcmd_tx,
-        covers: Arc::new(CoverCache::new(mb_to_bytes(settings.cache.max_size_mb))),
+        cover_jobs: Arc::new(tokio::sync::Semaphore::new(8)),
+        covers: Arc::new(
+            CoverCache::new(mb_to_bytes(settings.cache.max_size_mb))
+                .with_navidrome(startup.server.clone()),
+        ),
         settings: Arc::new(Mutex::new(settings.clone())),
         key_watch: Arc::new(AtomicBool::new(false)),
         rt: runtime.handle().clone(),
         window: window.as_weak(),
     };
 
+    let mode_restart = modes::bind(&window, &senders, &startup, &settings);
     senders.local(PlayerCommand::Configure(audio_options(&settings)));
     senders.local(PlayerCommand::Effects(effects_options(&settings)));
     // Volume, shuffle and repeat as the last session left them.
@@ -1275,7 +1319,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     window.on_update_install(move || u.install());
     let u = updater.clone();
     window.on_update_open_page(move || u.open_page());
-    if settings.player.soloist && std::env::var_os("TONEARM_UI_PREVIEW").is_none() {
+    if !independent && settings.player.soloist && std::env::var_os("TONEARM_UI_PREVIEW").is_none() {
         senders.start_soloist();
     }
     let s = senders.clone();
@@ -1361,6 +1405,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     let s = senders.clone();
     window.on_clear_cache(move || {
+        art::clear();
         let covers = Arc::clone(&s.covers);
         let weak = s.window.clone();
         s.rt.spawn_blocking(move || {
@@ -1454,6 +1499,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let s = senders.clone();
+    window.on_search_thumbnail(move |index, url| {
+        if let Ok(index) = usize::try_from(index) {
+            s.load_cover(url.to_string(), 96, CoverTarget::SearchTrack(index));
+        }
+    });
+    let s = senders.clone();
+    window.on_search_art(move |uri, url| {
+        s.load_cover(url.to_string(), 240, CoverTarget::Search(uri.to_string()));
+    });
+    let s = senders.clone();
     window.on_search_tab_changed(move |tab| {
         if let Some(w) = s.window.upgrade() {
             ui_state::with(|st| st.search_tab_changed(&w, tab));
@@ -1468,8 +1523,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     let s = senders.clone();
     window.on_search_play(move |i| {
-        let fx = ui_state::with(|st| st.search_play(usize::try_from(i).unwrap_or(usize::MAX)));
-        s.run(fx);
+        if let Some(w) = s.window.upgrade() {
+            let fx =
+                ui_state::with(|st| st.search_play(&w, usize::try_from(i).unwrap_or(usize::MAX)));
+            s.run(fx);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_forget_query(move |index| {
+        if let Some(w) = weak.upgrade() {
+            ui_state::with(|st| st.forget_query(&w, index));
+        }
     });
     let s = senders.clone();
     window.on_back(move || {
@@ -1698,9 +1762,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     let s = senders.clone();
     window.on_queue_jump(move |i| {
-        s.player(PlayerCommand::JumpTo(
-            usize::try_from(i).unwrap_or(usize::MAX),
-        ));
+        let Ok(device) = s.remote.lock().map(|r| r.clone()) else {
+            return;
+        };
+        match ui_state::with(|st| queue_click(device, &st.queue.upcoming, i)) {
+            Some(QueueClick::Remote(cmd)) => s.connect(cmd),
+            Some(QueueClick::Local(cmd)) => s.local(cmd),
+            None => {}
+        }
     });
     let s = senders.clone();
     window.on_queue_remove(move |i| {
@@ -1714,6 +1783,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let index = usize::try_from(index).unwrap_or(usize::MAX);
             let fx = ui_state::with(|st| st.row_action(&w, source, index, action));
             s.run(fx);
+        }
+    });
+    let s = senders.clone();
+    window.on_request_sleeve(move |original| {
+        // Only the expanded player needs a high-resolution Music rendition.
+        // Leave the thumbnail visible while loading or if this request fails.
+        let size = ui_state::DECK_SIDE * 2;
+        if original.starts_with("nav:cover:") {
+            art::request(
+                &s,
+                original.to_string(),
+                size,
+                CoverTarget::Sleeve(original.to_string()),
+            );
+        } else if let Some(url) = tonearm_core::covers::larger_music_artwork(&original, size) {
+            art::request(&s, url, size, CoverTarget::Sleeve(original.to_string()));
         }
     });
     let s = senders.clone();
@@ -1769,6 +1854,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if focused
                     && !was_focused
                     && w.get_auth_view() == AuthView::LoggedIn
+                    && !w.get_independent()
                     && library_at.elapsed() >= LIBRARY_REFRESH
                 {
                     library_at = std::time::Instant::now();
@@ -1796,30 +1882,100 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let ui = window.as_weak();
-    let backend = watched(
-        &runtime,
-        "вход",
-        &ui,
-        tonearm_core::run_backend(cmd_rx, ev_tx, session_tx),
-    );
-    let player = watched(
-        &runtime,
-        "плеер",
-        &ui,
-        tonearm_player::run(pcmd_rx, pev_tx, session_rx.clone()),
-    );
-    let library = watched(
-        &runtime,
-        "медиатека",
-        &ui,
-        tonearm_core::library::run(lcmd_rx, lev_tx, session_rx.clone()),
-    );
-    let connect = watched(
-        &runtime,
-        "Spotify Connect",
-        &ui,
-        tonearm_core::connect::run(ccmd_rx, cev_tx, session_rx),
-    );
+    let mut tasks = Vec::new();
+    use tonearm_core::catalog::unified::{self, Source};
+    let source = if let Some(server) = &startup.server {
+        Some(Source::Navidrome(server.clone()))
+    } else if !independent {
+        Some(Source::Spotify(session_rx.clone()))
+    } else {
+        None
+    };
+    catalog::bind(&window, &senders);
+    catalog::bind_import(&window, &senders, source);
+    if independent {
+        drop((cmd_rx, ev_tx, session_tx, session_rx, ccmd_rx, cev_tx));
+        window.set_auth_view(AuthView::LoggedIn);
+        window.set_username(
+            if startup.server.is_some() {
+                "Navidrome"
+            } else {
+                "Моя музыка"
+            }
+            .into(),
+        );
+        let music = tonearm_core::catalog::helpers::can_stream_music();
+        window.set_music_available(music);
+        window.set_extra_formats(
+            tonearm_core::catalog::helpers::ffprobe().is_some()
+                && tonearm_core::catalog::helpers::ffmpeg().is_some(),
+        );
+        window.set_search_source(if startup.server.is_some() { 0 } else { 3 });
+        window.set_search_status("Введите название трека или имя исполнителя".into());
+        let play_files = std::env::args_os().nth(1).is_some_and(|s| s == "--play");
+        let mut files = std::env::args_os()
+            .skip(1)
+            .filter(|p| !cfg!(test) && !p.to_string_lossy().starts_with("--"))
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>();
+        if play_files && !files.is_empty() {
+            senders.catalog(tonearm_core::catalog::Action::PlayFiles(std::mem::take(
+                &mut files,
+            )));
+        } else {
+            senders.run(ui_state::with(|st| st.show_resume(&window)));
+            if !files.is_empty() {
+                window.set_page(Page::Library);
+            }
+        }
+        tasks.push(watched(
+            &runtime,
+            "плеер",
+            &ui,
+            tonearm_player::independent::run_with_server(pcmd_rx, pev_tx, startup.server.clone()),
+        ));
+        if let Some(server) = startup.server {
+            tasks.push(watched(
+                &runtime,
+                "Navidrome",
+                &ui,
+                unified::run(lcmd_rx, lev_tx, Source::Navidrome(server)),
+            ));
+        } else {
+            tasks.push(watched(
+                &runtime,
+                "медиатека",
+                &ui,
+                tonearm_core::catalog::run(lcmd_rx, lev_tx, files),
+            ));
+        }
+    } else {
+        let backend = watched(
+            &runtime,
+            "вход",
+            &ui,
+            tonearm_core::run_backend(cmd_rx, ev_tx, session_tx),
+        );
+        let player = watched(
+            &runtime,
+            "плеер",
+            &ui,
+            tonearm_player::run(pcmd_rx, pev_tx, session_rx.clone()),
+        );
+        let library = watched(
+            &runtime,
+            "медиатека",
+            &ui,
+            unified::run(lcmd_rx, lev_tx, Source::Spotify(session_rx.clone())),
+        );
+        let connect = watched(
+            &runtime,
+            "Spotify Connect",
+            &ui,
+            tonearm_core::connect::run(ccmd_rx, cev_tx, session_rx),
+        );
+        tasks.extend([backend, player, library, connect]);
+    }
     let lastfm = watched(
         &runtime,
         "Last.fm",
@@ -1831,41 +1987,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             fev_tx,
         ),
     );
-    forward(
-        &runtime,
-        fev_rx,
-        window.as_weak(),
-        senders.clone(),
-        apply_lastfm,
-    );
-    forward(
-        &runtime,
-        cev_rx,
-        window.as_weak(),
-        senders.clone(),
-        apply_connect,
-    );
-    forward(
-        &runtime,
-        ev_rx,
-        window.as_weak(),
-        senders.clone(),
-        apply_auth,
-    );
-    forward(
-        &runtime,
-        pev_rx,
-        window.as_weak(),
-        senders.clone(),
-        apply_player,
-    );
-    forward(
-        &runtime,
-        lev_rx,
-        window.as_weak(),
-        senders.clone(),
-        apply_library,
-    );
+    let forwarders = [
+        forward(
+            &runtime,
+            fev_rx,
+            window.as_weak(),
+            senders.clone(),
+            apply_lastfm,
+        ),
+        forward(
+            &runtime,
+            cev_rx,
+            window.as_weak(),
+            senders.clone(),
+            apply_connect,
+        ),
+        forward(
+            &runtime,
+            ev_rx,
+            window.as_weak(),
+            senders.clone(),
+            apply_auth,
+        ),
+        forward(
+            &runtime,
+            pev_rx,
+            window.as_weak(),
+            senders.clone(),
+            apply_player,
+        ),
+        forward(
+            &runtime,
+            lev_rx,
+            window.as_weak(),
+            senders.clone(),
+            apply_library,
+        ),
+    ];
 
     // Debug builds only: TONEARM_UI_PREVIEW=1 shows the logged-in layout with sample data,
     // to check the UI without a Spotify account.
@@ -1896,23 +2054,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             attempts.set(attempts.get() + 1);
             let ui_weak = weak.clone();
             let s = media_senders.clone();
-            let done = os_media::init(
-                &w,
-                move |cmd| s.player(cmd),
-                move |req| {
-                    let ui_weak = ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || match req {
-                        os_media::UiRequest::Raise => {
-                            if let Some(w) = ui_weak.upgrade() {
-                                raise(&w);
+            let done = cfg!(test)
+                || os_media::init(
+                    &w,
+                    move |cmd| {
+                        if independent && let PlayerCommand::Load(uri) = &cmd {
+                            if let Some(path) = tonearm_core::catalog::files::path(uri) {
+                                s.catalog(tonearm_core::catalog::Action::PlayFiles(vec![path]));
                             }
+                            return;
                         }
-                        os_media::UiRequest::Quit => {
-                            let _ = slint::quit_event_loop();
-                        }
-                    });
-                },
-            );
+                        s.player(cmd);
+                    },
+                    move |req| {
+                        let ui_weak = ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || match req {
+                            os_media::UiRequest::Raise => {
+                                if let Some(w) = ui_weak.upgrade() {
+                                    raise(&w);
+                                }
+                            }
+                            os_media::UiRequest::Quit => {
+                                let _ = slint::quit_event_loop();
+                            }
+                        });
+                    },
+                );
             if done {
                 stop();
             } else if attempts.get() >= 100 {
@@ -1949,7 +2116,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    window.run()?;
+    show(&window, &senders)?;
 
     // Queued saves first, so none of them can land after (and over) the final one below.
     tonearm_core::fsutil::flush();
@@ -1960,20 +2127,48 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         store.save();
     }
 
-    let _ = cmd_tx.blocking_send(Command::Shutdown);
+    if window.get_navidrome() {
+        // A slow remote server must not block a mode change on a full queue.
+        // Closing the event receiver below also stops the catalog service.
+        let _ = senders.library.try_send(LibraryCommand::Catalog(
+            tonearm_core::catalog::Action::Shutdown,
+        ));
+    } else if independent {
+        // Drain queued library edits before exiting, even when a pending picker
+        // or a media key callback still holds a sender.
+        let _ = senders.library.blocking_send(LibraryCommand::Catalog(
+            tonearm_core::catalog::Action::Shutdown,
+        ));
+    } else {
+        let _ = senders.library.try_send(LibraryCommand::Catalog(
+            tonearm_core::catalog::Action::Shutdown,
+        ));
+        let _ = cmd_tx.blocking_send(Command::Shutdown);
+    }
+    // Each event forwarder itself owns a copy of every command sender.
+    for task in forwarders {
+        task.abort();
+    }
     // Dropping the window and the senders closes the player and library channels.
+    drop(media_timer);
+    os_media::shutdown();
     drop(window);
     drop(senders);
     drop(tick);
     // All services wind down at the same time; together they get two seconds, not two each.
     runtime.block_on(async {
         let all = async {
-            let _ = tokio::join!(backend, player, library, connect, lastfm);
+            tasks.push(lastfm);
+            for task in tasks {
+                let _ = task.await;
+            }
         };
         let _ = tokio::time::timeout(Duration::from_secs(2), all).await;
     });
     runtime.shutdown_timeout(Duration::from_secs(1));
-    if updater.restart_requested() {
+    if !cfg!(test) && mode_restart.load(Ordering::Acquire) {
+        std::process::Command::new(std::env::current_exe()?).spawn()?;
+    } else if updater.restart_requested() {
         tonearm_core::update::restart();
     }
     Ok(())
@@ -2149,9 +2344,10 @@ fn preview(w: &AppWindow, senders: &Senders) {
             title: t.into(),
             artists: a.into(),
             duration_ms: 200_000,
-            cover_url: None,
+            ..QueueItem::default()
         };
         let snap = QueueSnapshot {
+            wave: None,
             context_name: "Ночные маршруты".into(),
             upcoming: vec![
                 item("Метро в 6:10", "Лиса Мороз"),
@@ -2414,4 +2610,46 @@ fn preview_search(w: &AppWindow, senders: &Senders, screen: &str) {
         )
     });
     senders.run(fx);
+}
+
+#[cfg(test)]
+mod queue_click_tests {
+    use super::*;
+
+    #[test]
+    fn remote_queue_click_plays_displayed_uri_on_device_not_locally() {
+        let upcoming: Vec<_> = [
+            "spotify:track:first",
+            "spotify:episode:picked",
+            "spotify:track:next",
+        ]
+        .into_iter()
+        .map(|uri| tonearm_player::QueueItem {
+            uri: uri.into(),
+            ..Default::default()
+        })
+        .collect();
+        match queue_click(Some("speaker".into()), &upcoming, 1) {
+            Some(QueueClick::Remote(ConnectCommand::PlayOn {
+                device_id,
+                uris,
+                offset,
+                position_ms,
+            })) => {
+                assert_eq!(device_id, "speaker");
+                assert_eq!(
+                    &uris[offset..],
+                    &["spotify:episode:picked", "spotify:track:next"]
+                );
+                assert_eq!(position_ms, 0);
+            }
+            _ => panic!("remote row click must only send PlayOn"),
+        }
+        assert!(matches!(
+            queue_click(None, &upcoming, 1),
+            Some(QueueClick::Local(PlayerCommand::JumpTo(1)))
+        ));
+        assert!(queue_click(Some("speaker".into()), &upcoming, 3).is_none());
+        assert!(queue_click(Some("speaker".into()), &upcoming, -1).is_none());
+    }
 }

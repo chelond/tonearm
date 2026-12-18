@@ -1,9 +1,9 @@
 # Maintainer: chelond
 # Build from a local checkout: cd packaging/arch && makepkg -si
 pkgname=tonearm
-pkgver=0.2.0
+pkgver=0.4.0
 pkgrel=1
-pkgdesc="Lightweight native music streaming client (unofficial, requires Premium)"
+pkgdesc="Native music player for local files, Audius and YouTube Music"
 arch=('x86_64' 'aarch64')
 url="https://github.com/chelond/tonearm"
 license=('MIT')
@@ -11,7 +11,11 @@ license=('MIT')
 # Audio goes through ALSA (cpal); PipeWire/PulseAudio users get it via pipewire-alsa / pulseaudio-alsa.
 depends=('gcc-libs' 'glibc' 'fontconfig' 'freetype2' 'libxkbcommon' 'libxkbcommon-x11' 'wayland'
          'libx11' 'libxcursor' 'libxi' 'libxrandr' 'alsa-lib')
-optdepends=('gnome-keyring: keep the login in Secret Service instead of the encrypted file'
+optdepends=('zenity: graphical music file and folder picker'
+            'kdialog: alternative file picker for KDE'
+            'ffmpeg: additional file formats and YouTube Music playback'
+            'yt-dlp: public YouTube Music streams'
+            'gnome-keyring: keep the login in Secret Service instead of the encrypted file'
             'playerctl: control playback from the command line over MPRIS'
             'pipewire: equalizer, fades between tracks and visualizer with Soloist')
 makedepends=('cargo')

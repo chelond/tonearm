@@ -24,6 +24,7 @@ export component MiniPlayer inherits Window {
     callback next();
     callback prev();
     callback seek(float);
+    callback toggle-glass();
     // Back to the big window (closes this one).
     callback expand();
     callback close-mini();
@@ -39,6 +40,11 @@ export component MiniPlayer inherits Window {
     background: Theme.surface;
     default-font-family: Fonts.text;
 
+    if Theme.glass && Theme.frost.width > 0: Image {
+        width: parent.width; height: parent.height;
+        source: Theme.frost;
+        image-fit: cover;
+    }
     if root.track-has-image: Image {
         width: parent.width;
         height: parent.height;
@@ -47,7 +53,9 @@ export component MiniPlayer inherits Window {
         image-rendering: smooth;
         opacity: 0.5;
     }
-    Rectangle { background: @linear-gradient(90deg, #000000A0 0%, #00000050 100%); }
+    Rectangle {
+        background: @linear-gradient(90deg, Theme.bg.with-alpha(Theme.glass && !Theme.dense ? 0.53 : 0.74), Theme.bg.with-alpha(Theme.glass && !Theme.dense ? 0.72 : 0.93));
+    }
     // No title bar: the whole background moves the window; a double click opens the big one.
     TouchArea {
         pointer-event(e) => {
@@ -57,11 +65,15 @@ export component MiniPlayer inherits Window {
         }
         double-clicked => { root.expand(); }
     }
-    Rectangle { border-width: 1px; border-color: Theme.line-2; }
+    Rectangle { border-width: 1px; border-color: Theme.glass ? Theme.bevel : Theme.line-2; }
 
     keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
+            if e.modifiers.control && (e.text == "g" || e.text == "G" || e.text == "п" || e.text == "П") {
+                root.toggle-glass();
+                return accept;
+            }
             if e.text == " " { root.toggle-play(); return accept; }
             if e.text == Key.RightArrow { root.next(); return accept; }
             if e.text == Key.LeftArrow { root.prev(); return accept; }
@@ -105,13 +117,14 @@ export component MiniPlayer inherits Window {
                         overflow: elide;
                     }
                 }
-                IconButton { width: 28px; height: 28px; icon: "expand"; icon-size: 15px; clicked => { root.expand(); } }
-                IconButton { width: 28px; height: 28px; icon: "close"; icon-size: 15px; clicked => { root.close-mini(); } }
+                IconButton { width: 28px; height: 28px; icon: "drop"; icon-size: 15px; active: Theme.glass; tooltip: "Liquid Glass  ·  Ctrl+G"; clicked => { root.toggle-glass(); } }
+                IconButton { width: 28px; height: 28px; icon: "expand"; icon-size: 15px; tooltip: "Вернуться к плееру"; clicked => { root.expand(); } }
+                IconButton { width: 28px; height: 28px; icon: "close"; icon-size: 15px; tooltip: "Закрыть мини-плеер"; clicked => { root.close-mini(); } }
             }
             HorizontalLayout {
                 alignment: start;
                 spacing: 6px;
-                IconButton { y: (parent.height - self.height) / 2; icon: "prev"; icon-size: 16px; clicked => { root.prev(); } }
+                IconButton { y: (parent.height - self.height) / 2; icon: "prev"; icon-size: 16px; tooltip: "Предыдущий трек"; clicked => { root.prev(); } }
                 PlayButton {
                     size: 34px;
                     fill: Theme.text-1;
@@ -119,7 +132,7 @@ export component MiniPlayer inherits Window {
                     playing: root.playing;
                     clicked => { root.toggle-play(); }
                 }
-                IconButton { y: (parent.height - self.height) / 2; icon: "next"; icon-size: 16px; clicked => { root.next(); } }
+                IconButton { y: (parent.height - self.height) / 2; icon: "next"; icon-size: 16px; tooltip: "Следующий трек"; clicked => { root.next(); } }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     text: root.duration-ms > 0 ? MiniFmt.clock(root.position-ms) + " / " + MiniFmt.clock(root.duration-ms) : "";
@@ -131,7 +144,8 @@ export component MiniPlayer inherits Window {
             }
             Slider {
                 height: 14px;
-                smooth: root.playing;
+                duration-ms: root.duration-ms;
+                fill: Theme.glass ? Theme.accent-ink : Theme.text-1;
                 value: root.duration-ms > 0 ? root.position-ms / root.duration-ms : 0;
                 committed(v) => { root.seek(v); }
             }

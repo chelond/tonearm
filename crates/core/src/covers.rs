@@ -35,6 +35,7 @@ pub enum CoverError {
 }
 
 pub struct CoverCache {
+    navidrome: Option<crate::catalog::navidrome::Client>,
     dir: Option<PathBuf>,
     /// Changeable at runtime from the settings page.
     max_bytes: std::sync::atomic::AtomicU64,
@@ -54,9 +55,72 @@ const PRUNE_SLACK: u64 = 10;
 /// Not counted yet.
 const UNKNOWN: u64 = u64::MAX;
 
-/// Only Spotify's image CDNs are fetched. Spotify serves its own playlists (blends, "This Is",
+/// Audius content nodes and the image CDN, never arbitrary URLs supplied by a track.
+pub(crate) fn audius_host(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.port().is_none()
+            && u.host_str().is_some_and(|host| {
+                ["audius.co", "audius.org", "audiuscdn.com"]
+                    .iter()
+                    .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+            })
+    })
+}
+
+/// Album artwork and artist portraits from YouTube Music.
+pub(crate) fn music_host(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.port().is_none()
+            && u.host_str().is_some_and(|host| {
+                ["ytimg.com", "googleusercontent.com", "ggpht.com"]
+                    .iter()
+                    .any(|d| host.ends_with(&format!(".{d}")))
+            })
+    })
+}
+
+/// A square Music thumbnail can request a larger rendition of the same
+/// artwork. Keep the crop/format flags and leave signed and video URLs alone.
+#[must_use]
+pub fn larger_music_artwork(url: &str, size: u32) -> Option<String> {
+    let source = url::Url::parse(url).ok()?;
+    if !music_host(url)
+        || !matches!(
+            source.host_str()?,
+            "yt3.googleusercontent.com" | "lh3.googleusercontent.com" | "yt3.ggpht.com"
+        )
+        || source.query().is_some()
+        || source.fragment().is_some()
+    {
+        return None;
+    }
+    let (base, dimensions) = url.rsplit_once("=w")?;
+    let (width, rest) = dimensions.split_once("-h")?;
+    let (height, flags) = rest.split_at(rest.bytes().take_while(u8::is_ascii_digit).count());
+    if width != height
+        || width.parse::<u32>().ok()? >= size
+        || !(flags.is_empty() || flags.starts_with('-'))
+        || !flags
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return None;
+    }
+    Some(format!("{base}=w{size}-h{size}{flags}"))
+}
+
+/// Spotify's image CDNs are fetched. Spotify serves its own playlists (blends, "This Is",
 /// mixes, daylist, Wrapped…) from many hosts under these two domains, so match the domain.
 fn allowed(url: &str) -> bool {
+    if audius_host(url) || music_host(url) {
+        return true;
+    }
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
@@ -132,6 +196,7 @@ impl CoverCache {
     #[must_use]
     pub fn with_dir(dir: Option<PathBuf>, max_bytes: u64) -> Self {
         Self {
+            navidrome: None,
             dir,
             max_bytes: std::sync::atomic::AtomicU64::new(max_bytes),
             http: reqwest::Client::builder()
@@ -145,9 +210,36 @@ impl CoverCache {
         }
     }
 
+    #[must_use]
+    pub fn with_navidrome(mut self, client: Option<crate::catalog::navidrome::Client>) -> Self {
+        self.navidrome = client;
+        self
+    }
+
     /// Returns the cover scaled to fit `size`×`size`.
     pub async fn get(&self, url: &str, size: u32) -> Result<Cover, CoverError> {
+        if let Some(id) = url.strip_prefix("nav:cover:") {
+            let client = self.navidrome.as_ref().ok_or(CoverError::Decode)?;
+            let bytes = client.cover(id, size).await.map_err(CoverError::Network)?;
+            let url = url.to_owned();
+            return tokio::task::spawn_blocking(move || decode(&url, &bytes, size))
+                .await
+                .map_err(|_| CoverError::Decode)?;
+        }
         let url = normalize_url(url);
+        if url.starts_with("embedded:") || url.starts_with("folder:") {
+            return tokio::task::spawn_blocking(move || {
+                let bytes = crate::catalog::files::artwork(&url).ok_or(CoverError::Decode)?;
+                decode(&url, &bytes, size)
+            })
+            .await
+            .map_err(|_| CoverError::Decode)?;
+        }
+        if url.starts_with("sleeve:") {
+            return tokio::task::spawn_blocking(move || crate::catalog::sleeve::render(url, size))
+                .await
+                .map_err(|_| CoverError::Decode);
+        }
         if !allowed(&url) {
             return Err(CoverError::Network(format!("недопустимый адрес {url}")));
         }
@@ -645,6 +737,26 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn large_music_sleeve_preserves_the_original_transform() {
+        let thumb = "https://yt3.googleusercontent.com/cover=w120-h120-l90-rj";
+        assert_eq!(
+            larger_music_artwork(thumb, 864).as_deref(),
+            Some("https://yt3.googleusercontent.com/cover=w864-h864-l90-rj")
+        );
+        assert!(larger_music_artwork(thumb, 96).is_none());
+        for url in [
+            "https://yt3.googleusercontent.com/cover=w120-h120?sig=test",
+            "https://yt3.googleusercontent.com/cover=w120-h240",
+            "https://yt3.googleusercontent.com.evil.example/cover=w120-h120",
+            "https://i.ytimg.com/vi/id/hqdefault.jpg",
+            "https://lh3.googleusercontent.com/cover=w900-h900",
+            "embedded:file",
+        ] {
+            assert!(larger_music_artwork(url, 864).is_none());
+        }
     }
 
     #[test]

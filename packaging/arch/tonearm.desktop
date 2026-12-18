@@ -2,8 +2,11 @@
 Type=Application
 Name=Tonearm
 GenericName=Music Player
-Comment=Lightweight native music streaming client
-Exec=tonearm %U
+Comment=Listen to local files and online music catalogs
+Comment[ru]=Музыка с компьютера и из онлайн-каталогов
+GenericName[ru]=Музыкальный плеер
+Exec=tonearm --play %F
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/x-flac;audio/x-wav;audio/mp4;audio/aac;audio/x-aiff;audio/opus;
 Icon=tonearm
 Terminal=false
 Categories=AudioVideo;Audio;Player;

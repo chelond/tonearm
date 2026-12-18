@@ -576,8 +576,12 @@ pub async fn run(
     svc.flush().await;
     let mut retry = tokio::time::interval(RETRY);
     retry.tick().await;
+    let ui = svc.events.clone();
     loop {
         tokio::select! {
+            // Outstanding artwork and file picker tasks can retain a sender
+            // after the window is gone. Drain queued scrobbles, then exit.
+            () = ui.closed(), if !commands.is_closed() => commands.close(),
             cmd = commands.recv() => {
                 let Some(cmd) = cmd else { break };
                 match cmd {

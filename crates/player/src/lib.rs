@@ -1,13 +1,14 @@
 //! Player layer: playback on top of librespot, play queue with shuffle/repeat, volume, seek, events.
 
 pub mod effects;
+pub mod independent;
 pub mod queue;
 mod service;
 pub mod soloist;
 pub mod uri;
 
 pub use effects::EffectsOptions;
-pub use queue::{QueueItem, QueueSnapshot};
+pub use queue::{QueueContext, QueueItem, QueueSnapshot, WaveCursor};
 pub use service::run;
 pub use soloist::{SoloistConfig, SoloistStatus};
 
@@ -19,12 +20,23 @@ pub enum PlayerCommand {
     /// Play `items` (a playlist, album, search results…) starting at `start`.
     /// `shuffle: Some(true)` is the "Перемешать" button.
     PlayContext {
-        items: Vec<QueueItem>,
+        /// Generation of a rolling mix. A normal playlist never auto-extends.
+        wave: Option<u64>,
+        items: QueueContext,
         start: usize,
         name: String,
         shuffle: Option<bool>,
         /// Where to start the first track (resume), without playing its beginning first.
         position_ms: u32,
+    },
+    AppendWave {
+        id: u64,
+        items: Vec<QueueItem>,
+    },
+    /// More tracks from the same artist arrived while the first rows played.
+    ExtendContext {
+        previous: QueueContext,
+        items: QueueContext,
     },
     Next,
     /// Restarts the track if it has played for more than 3 s, otherwise goes back.
@@ -59,6 +71,7 @@ pub enum PlayerCommand {
     /// Continue `uri` from `position_ms` (playback came back from another device): inside the
     /// current queue if it is there, otherwise as a one-track queue.
     PlayAt {
+        start_playing: bool,
         uri: String,
         position_ms: u32,
     },
@@ -148,6 +161,7 @@ pub enum PlayerEvent {
     /// Volume in percent, 0..=100.
     Volume(u8),
     Queue(QueueSnapshot),
+    Notice(String),
     Error(String),
     /// Spotify refused the built-in player's audio keys several times in a row (librespot
     /// issue #1649, mostly newer accounts): offer Soloist.

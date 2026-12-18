@@ -4,17 +4,17 @@
 
 ## Сообщить об ошибке
 
-Откройте [issue](https://github.com/chelond/tonearm/issues/new/choose) по шаблону «Ошибка». Помогут:
-
-- версия Tonearm (Настройки → Обновления) и ОС;
-- какой плеер включён: встроенный или Soloist;
-- журнал с `RUST_LOG=debug`. На Windows он лежит в `%LOCALAPPDATA%\tonearm\data\tonearm.log`.
+Откройте [issue](https://github.com/chelond/tonearm/issues/new/choose) по шаблону «Ошибка».
+Укажите версию Tonearm из «Настройки» → «Обновления», ОС, способ запуска и источник музыки.
+Для режима Spotify уточните, включён ли Soloist. Приложите журнал с `RUST_LOG=debug`.
+На Windows он лежит в `%LOCALAPPDATA%\tonearm\data\tonearm.log`.
 
 Перед отправкой уберите из журнала имя пользователя и всё, что похоже на токен.
 
 ## Собрать и проверить
 
-Как поставить зависимости для своей ОС, написано в [README](README.md#сборка-из-исходников). Перед пулл-реквестом:
+Установите зависимости для своей ОС по [README](README.md#сборка-из-исходников).
+Перед пулл-реквестом запустите проверки.
 
 ```sh
 cargo fmt --all
@@ -22,13 +22,42 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Интерфейс можно смотреть без аккаунта: `TONEARM_UI_PREVIEW=home cargo run` (список экранов в README).
+Обычный запуск `cargo run --release --locked -p tonearm` открывает независимый плеер без входа.
+Для воспроизведения проблемы с графикой можно задать `SLINT_BACKEND=winit-software` или
+`SLINT_BACKEND=winit-femtovg`. Сравнивайте скорость на одинаковых размерах окна и в одном профиле сборки.
+
+### Проверка интерфейса в Linux
+
+Тест запускает Slint с программным рендерером и виртуальным аудиовыходом ALSA. Он создаёт
+временный профиль, открывает короткие записи из `crates/core/tests/audio`, проверяет поиск,
+управление коллекцией и воспроизведение. Доступ к рабочему столу и сети для этого не нужен.
+
+```sh
+mkdir -p target/screens
+TONEARM_SCREENSHOTS="$PWD/target/screens" TONEARM_FRAME_TIMES=1 \
+  cargo test --release --locked -p tonearm headless::independent_desktop -- --nocapture
+```
+
+В журнал попадает время отрисовки трёх кадров каждой страницы. Для сравнения после
+инициализации используйте второй и третий. Это измерение отрисовки на CPU. По нему нельзя
+судить о частоте кадров конкретного видеодрайвера или скорости ответа сервера.
+Файлы `artist-fixture.png`, `artist-wide.png` и `all-songs.png` показывают тестовые данные.
+
+Внешние проверки запускаются отдельно. Они обращаются к открытым каталогам и зависят
+от доступности источников в вашей сети.
+
+```sh
+cargo test --locked -p tonearm-core catalog:: -- --ignored --nocapture
+```
+
+Для просмотра старого интерфейса Spotify с демонстрационными данными осталась команда
+`TONEARM_UI_PREVIEW=home cargo run` в профиле debug.
 
 ## Устройство кода
 
 ```
-crates/core    сессия, вход, librespot, Soloist, медиатека, кэш, обновления
-crates/player  очередь, shuffle/repeat, громкость, перемотка, события плеера
+crates/core    онлайн-каталоги, файлы и теги, медиатека, кэш, вход, обновления
+crates/player  декодирование, потоковое аудио, очередь, эффекты, librespot, Soloist
 crates/app     интерфейс на Slint
 ```
 
