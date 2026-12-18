@@ -24,6 +24,9 @@ image.workspace = true
 futures-util.workspace = true
 librespot-metadata.workspace = true
 toml.workspace = true
+symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis"] }
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Same versions librespot uses; to parse spclient protobuf / JSON responses.
 protobuf = "3.7"
 protobuf-json-mapping = "3.7"

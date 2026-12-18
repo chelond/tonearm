@@ -3,53 +3,47 @@
 // are overlays.
 import { ListView, ScrollView } from "std-widgets.slint";
 import { LyricsView, PlainLyricLine, LyricRow, LyricWord } from "lyrics.slint";
+import { Discover, ImportPanel } from "discover.slint";
+import { Backdrop, Pane, GlassButton, StylePicker } from "glass.slint";
+import { ModePicker, LibraryImport } from "modes.slint";
+import { ListeningView } from "listening.slint";
 import { MiniPlayer } from "mini.slint";
 import { WrappedPage, SmartEditor, StatRow, MonthBar, WrappedInfo } from "wrapped.slint";
-import { Ru, Theme, Fonts, Layout, Caption, Heading, Icon, IconButton, PlayButton, Button, ButtonKind, Segmented, Toggle, Slider, Cover, Equalizer, TrackRow, RowState } from "theme.slint";
-export { RowState, Theme, LyricRow, LyricWord, MiniPlayer, StatRow, MonthBar, WrappedInfo }
+import { Fmt, Ru, Theme, Fonts, Layout, Caption, Heading, Icon, IconButton, PlayButton, Button, ButtonKind, Segmented, Toggle, Slider, Cover, Equalizer, TrackRow, RowState } from "theme.slint";
+export { Fmt, RowState, Theme, LyricRow, LyricWord, MiniPlayer, StatRow, MonthBar, WrappedInfo }
 
 export enum AuthView { checking, logged-out, waiting, connecting, reconnecting, logged-in }
+export enum ModeChange { idle, checking, saving }
 export enum PlayView { stopped, loading, playing, paused }
 export enum Page { home, search, library, settings, collection, stats, wrapped }
 // idle: nothing known yet; latest: checked, this is the newest; failed: check or install failed.
 export enum UpdateState { idle, checking, latest, available, downloading, installing, failed }
 
+// Shared geometry for drawing a cached glass shell. Page contents and player
+// progress intentionally do not invalidate this description.
+export struct GlassLayout {
+    width: int, height: int, gutter: int, gap: int,
+    sidebar: int, bar: int, queue: int, radius: int, player-radius: int,
+    bg: color, panel: color, light: bool, dense: bool,
+}
+
 export struct PlaylistEntry { uri: string, name: string, count: int, owner: string, image: image, has-image: bool }
 // kind: 0 liked, 1 playlist, 2 album, 3 artist
-export struct TileData { uri: string, kind: int, title: string, subtitle: string, image: image, has-image: bool }
-export struct TrackData { code: string, title: string, artist: string, album: string, duration: string, state: RowState, image: image, has-image: bool }
+export struct TileData { uri: string, artwork: string, kind: int, title: string, subtitle: string, image: image, has-image: bool }
+export struct RowOptions { liked: bool, artist: bool, album: bool }
+export struct TrackData { provider: string, liked: bool, artwork: string, artist-uri: string, album-uri: string, code: string, title: string, artist: string, album: string, duration: string, state: RowState, image: image, has-image: bool }
 export struct DeviceRow { id: string, name: string, kind: string, active: bool }
 export struct QueueRow { code: string, title: string, artist: string, manual: bool }
 // kind: 0 page, 1 playlist, 2 album, 3 artist, 4 search action, 5 liked, 6 command
 export struct PaletteRow { kind: int, icon: string, title: string, subtitle: string, uri: string }
 export struct ThemeCard { id: string, name: string, bg: color, surface: color, text: color, muted: color, accent: color, custom: bool }
 
-export global Fmt {
-    // "1:24"
-    pure public function clock(ms: int) -> string {
-        let total = floor(max(0, ms) / 1000);
-        let m = floor(total / 60);
-        let s = Math.mod(total, 60);
-        return m + ":" + (s < 10 ? "0" : "") + s;
-    }
-}
-
 // ───────────── small pieces ─────────────
 
-// Fades and slides a page in when it is created (page switches).
+// Switch pages directly: fading an entire scrollable view allocates a large
+// off-screen texture on every switch. Individual tiles still animate in.
 component PageIn inherits Rectangle {
-    property <bool> shown: false;
-    init => { self.shown = true; }
-    // Starts mostly visible and settles quickly: a click shows the page at once.
-    opacity: self.shown ? 1 : 0.4;
-    animate opacity { duration: 140ms; easing: ease-out; }
-    Rectangle {
-        y: root.shown ? 0px : 8px;
-        animate y { duration: 180ms; easing: ease-out; }
-        width: root.width;
-        height: root.height;
-        @children
-    }
+    @children
 }
 
 component Logo inherits HorizontalLayout {
@@ -79,19 +73,9 @@ component NavItem inherits Rectangle {
     in property <bool> active;
     callback clicked();
     height: 40px;
-    border-radius: 8px;
-    background: root.active ? Theme.selected : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    border-radius: Theme.glass ? 20px : 8px;
+    background: root.active ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fast; }
-    // accent mark that grows on the open page
-    Rectangle {
-        x: 0;
-        width: 3px;
-        height: root.active ? 18px : 0px;
-        y: (root.height - self.height) / 2;
-        border-radius: 2px;
-        background: Theme.accent;
-        animate height { duration: 260ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
-    }
     HorizontalLayout {
         padding-left: touch.has-hover && !root.active ? 16px : 12px;
         animate padding-left { duration: Theme.normal; easing: ease-out; }
@@ -101,7 +85,8 @@ component NavItem inherits Rectangle {
             alignment: center;
             Icon {
                 name: root.icon;
-                ink: root.active ? Theme.text-1 : Theme.text-2;
+                ink: root.active ? (Theme.glass ? Theme.accent-ink : Theme.text-1) : Theme.text-2;
+                animate ink { duration: Theme.normal; }
             }
         }
         Text {
@@ -133,7 +118,7 @@ component SidebarRow inherits Rectangle {
     in property <bool> playing;
     callback clicked();
     height: 52px;
-    border-radius: 8px;
+    border-radius: Theme.glass ? 15px : 8px;
     background: root.active ? Theme.selected : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fast; }
     HorizontalLayout {
@@ -162,14 +147,14 @@ component SidebarRow inherits Rectangle {
             Text {
                 text: root.name;
                 font-size: 14px;
-                color: root.playing ? Theme.accent : Theme.text-1;
+                color: root.playing ? Theme.accent-ink : Theme.text-1;
                 overflow: elide;
             }
             Text { text: root.sub; font-size: 12px; color: Theme.text-3; overflow: elide; }
         }
         if root.playing: VerticalLayout {
             alignment: center;
-            Icon { name: "volume"; size: 14px; ink: Theme.accent; }
+            Icon { name: "volume"; size: 14px; ink: Theme.accent-ink; }
         }
     }
     touch := TouchArea {
@@ -206,14 +191,14 @@ component SmartRow inherits Rectangle {
         Text {
             text: root.name;
             font-size: 13px;
-            color: root.playing ? Theme.accent : Theme.text-1;
+            color: root.playing ? Theme.accent-ink : Theme.text-1;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
         }
         if root.playing: VerticalLayout {
             alignment: center;
-            Icon { name: "volume"; size: 14px; ink: Theme.accent; }
+            Icon { name: "volume"; size: 14px; ink: Theme.accent-ink; }
         }
     }
     touch := TouchArea {
@@ -226,21 +211,70 @@ component SmartRow inherits Rectangle {
 
 // Card with a cover; hover lifts it and shows a play button.
 component TileView inherits Rectangle {
+    in property <bool> poster;
     in property <TileData> tile;
     in property <bool> round: tile.kind == 3;
     // Position in its grid: tiles fade up one after another.
     in property <int> index;
     callback clicked();
     callback play();
+    in property <bool> poster-ready: true;
     property <bool> appeared: false;
     init => { self.appeared = true; }
-    opacity: self.appeared ? 1 : 0;
+    opacity: self.appeared && self.poster-ready ? 1 : 0;
     animate opacity { duration: 220ms; delay: min(root.index, 10) * 18ms; easing: ease-out; }
     border-radius: Layout.radius;
-    background: touch.pressed ? Theme.line-2 : touch.has-hover ? Theme.surface-2 : Theme.surface;
+    border-width: Theme.glass ? 1px : 0px;
+    border-color: Theme.glass && touch.has-hover ? Theme.bevel : Theme.edge;
+    background: touch.pressed ? Theme.line-2 : touch.has-hover ? (Theme.glass ? Theme.selected : Theme.surface-2) : Theme.card;
     animate background { duration: Theme.fast; }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    VerticalLayout {
+    if root.poster: Rectangle {
+        private property <float> lift: touch.has-hover ? 1 : 0;
+        animate lift { duration: 280ms; easing: ease-out; }
+        y: root.poster-ready ? 0px : 14px;
+        animate y { duration: 250ms; delay: min(root.index, 8) * 28ms; easing: ease-out; }
+        clip: true;
+        border-radius: Theme.glass ? 18px : 14px;
+        Cover {
+            width: parent.width * (1 + parent.lift * 0.065);
+            height: self.width;
+            radius: 0px;
+            source: root.tile.image;
+            loaded: root.tile.has-image;
+        }
+        Rectangle {
+            background: @linear-gradient(180deg, #09061600 36%, #090616e6);
+        }
+        Text {
+            text: root.tile.title;
+            x: 14px;
+            y: parent.height - self.height - 13px - parent.lift * 8px;
+            width: parent.width - 28px;
+            font-size: clamp(parent.width * 0.102, 16px, 23px);
+            font-family: Fonts.display;
+            font-weight: 700;
+            color: #fff;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 14px;
+            y: parent.height - 12px;
+            width: parent.lift * 34px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: #fff;
+        }
+        PlayButton {
+            size: 38px;
+            x: parent.width - self.width - 12px;
+            y: touch.has-hover ? 12px : 4px;
+            opacity: touch.has-hover ? 1 : 0;
+            animate y, opacity { duration: Theme.normal; easing: ease-out; }
+            clicked => { root.play(); }
+        }
+    }
+    if !root.poster: VerticalLayout {
         y: root.appeared ? 0px : 18px;
         animate y { duration: 260ms; delay: min(root.index, 10) * 18ms; easing: ease-out; }
         padding: 12px;
@@ -266,7 +300,7 @@ component TileView inherits Rectangle {
                 clicked => { root.play(); }
             }
         }
-        Text { text: root.tile.title; font-size: 14px; font-weight: 600; color: Theme.text-1; overflow: elide; }
+        Text { text: root.tile.title; font-size: 14px; font-weight: 600; color: Theme.text-1; overflow: elide; horizontal-alignment: root.round ? center : left; }
         Text {
             text: root.tile.subtitle;
             font-size: 12px;
@@ -280,26 +314,71 @@ component TileView inherits Rectangle {
 
 // Responsive grid of tiles: as many columns as fit (min tile width ~180 px).
 component TileGrid inherits Rectangle {
+    in property <bool> poster;
     in property <[TileData]> tiles;
     in property <int> limit: 1000;
+    in property <int> offset: 0;
     in property <length> min-cell: 180px;
+    callback request-art(string, string);
     callback open(int, string);
     callback play(int, string);
     out property <int> cols: max(2, floor((self.width + 16px) / (self.min-cell + 16px)));
     property <length> cell: (self.width - (self.cols - 1) * 16px) / self.cols;
-    property <int> shown: min(self.limit, self.tiles.length);
-    property <length> cell-h: self.cell + 52px;
+    property <int> shown: max(0, min(self.limit, self.tiles.length - self.offset));
+    property <length> cell-h: self.poster ? self.cell : self.cell + 52px;
     height: Math.ceil(self.shown / self.cols) * (self.cell-h + 16px);
-    for t[i] in root.tiles: TileView {
-        visible: i < root.limit;
+    // Start the whole poster grid together, then stagger the individual delays.
+    private property <bool> ready;
+    Timer {
+        interval: 16ms;
+        running: root.poster && root.shown > 0 && !root.ready;
+        triggered => { root.ready = true; }
+    }
+    for i in root.shown: TileView {
+        poster-ready: !root.poster || root.ready;
+        property <string> wanted: !self.tile.has-image && self.tile.artwork != "" ? self.tile.uri + self.tile.artwork : "";
+        init => { if self.wanted != "" { root.request-art(self.tile.uri, self.tile.artwork); } }
+        changed wanted => { if self.wanted != "" { root.request-art(self.tile.uri, self.tile.artwork); } }
         x: Math.mod(i, root.cols) * (root.cell + 16px);
         y: Math.floor(i / root.cols) * (root.cell-h + 16px);
         width: root.cell;
         height: root.cell-h;
         index: i;
-        tile: t;
-        clicked => { root.open(t.kind, t.uri); }
-        play => { root.play(t.kind, t.uri); }
+        poster: root.poster;
+        tile: root.tiles[root.offset + i];
+        clicked => { root.open(self.tile.kind, self.tile.uri); }
+        play => { root.play(self.tile.kind, self.tile.uri); }
+    }
+}
+
+// Only materialise visible rows, even for an artist with hundreds of singles.
+component ArtistGrid inherits Rectangle {
+    in property <[TileData]> tiles;
+    in-out property <length> scroll;
+    callback request-art(string, string);
+    callback open(int, string);
+    callback play(int, string);
+    private property <length> available: self.width - 2 * Layout.page-x;
+    in property <bool> short;
+    private property <length> min-cell: self.short ? 146px : 180px;
+    private property <int> columns: max(2, floor((self.available + 16px) / (self.min-cell + 16px)));
+    private property <length> cell: (self.available - (self.columns - 1) * 16px) / self.columns;
+    ListView {
+        content-y <=> root.scroll;
+        for row in Math.ceil(root.tiles.length / root.columns): Rectangle {
+            height: root.cell + 68px;
+            TileGrid {
+                x: Layout.page-x;
+                width: root.available;
+                offset: row * root.columns;
+                limit: root.columns;
+                min-cell: root.min-cell;
+                tiles: root.tiles;
+                request-art(uri, url) => { root.request-art(uri, url); }
+                open(k, u) => { root.open(k, u); }
+                play(k, u) => { root.play(k, u); }
+            }
+        }
     }
 }
 
@@ -316,36 +395,75 @@ component QuickCard inherits Rectangle {
     opacity: self.appeared ? 1 : 0;
     animate opacity { duration: 200ms; delay: min(root.index, 8) * 18ms; easing: ease-out; }
     height: 60px;
-    border-radius: 8px;
-    clip: true;
-    background: touch.pressed ? Theme.line-2.darker(0.15) : touch.has-hover ? Theme.line-2 : Theme.hover;
+    border-radius: Theme.glass ? 16px : 12px;
+    border-width: 1px;
+    border-color: Theme.glass ? Theme.bevel : Theme.line;
+    background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.line-2 : Theme.glass ? Theme.film : Theme.hover;
     animate background { duration: Theme.fast; }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     HorizontalLayout {
-        spacing: 14px;
-        padding-right: 10px;
+        padding: 8px;
+        spacing: 12px;
         if root.liked: Rectangle {
-            width: 60px;
+            width: 44px;
+            border-radius: 9px;
             background: @linear-gradient(135deg, #5B3CF0 0%, #C4B5FD 100%);
-            Icon { name: "heart-fill"; size: 22px; ink: #FFFFFF; }
+            Icon { name: "heart-fill"; size: 21px; ink: #fff; }
         }
-        if !root.liked: Cover { width: 60px; radius: 0px; source: root.entry.image; loaded: root.entry.has-image; }
-        Text {
-            text: root.entry.name;
-            font-size: 14px;
-            font-weight: 600;
-            color: root.active ? Theme.accent : Theme.text-1;
-            vertical-alignment: center;
-            overflow: elide;
+        if !root.liked: Cover { width: 44px; radius: 9px; source: root.entry.image; loaded: root.entry.has-image; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
             horizontal-stretch: 1;
+            Text {
+                text: root.entry.name;
+                font-size: 14px;
+                font-weight: 600;
+                color: root.active ? Theme.accent-ink : Theme.text-1;
+                overflow: elide;
+            }
+            if root.entry.count >= 0: Caption { text: Ru.tracks(root.entry.count); color: Theme.text-2; }
         }
-        PlayButton {
-            size: 36px;
-            y: (parent.height - self.height) / 2;
-            opacity: touch.has-hover ? 1 : 0;
-            animate opacity { duration: Theme.normal; }
-            clicked => { root.play(); }
+        Rectangle {
+            width: 36px;
+            if !touch.has-hover: Icon { name: "forward"; size: 16px; ink: Theme.text-3; }
+            if touch.has-hover: PlayButton { size: 36px; clicked => { root.play(); } }
         }
+    }
+}
+
+// Keep the number of instantiated cards bounded even for a big library.
+component Shortcuts inherits Rectangle {
+    in property <int> liked-count;
+    in property <[PlaylistEntry]> entries;
+    in property <string> active-uri;
+    in property <bool> wide;
+    in property <int> rows: 2;
+    callback open(int, string);
+    callback play(int, string);
+    private property <int> cols: self.width > 900px && root.wide ? 3 : 2;
+    private property <int> count: min(root.entries.length + 1, self.cols * root.rows);
+    private property <length> cell: (self.width - (self.cols - 1) * 12px) / self.cols;
+    height: Math.ceil(self.count / self.cols) * 72px - 12px;
+    QuickCard {
+        x: 0;
+        y: 0;
+        width: root.cell;
+        liked: true;
+        entry: { name: "Любимые треки", count: root.liked-count };
+        active: root.active-uri == "liked";
+        clicked => { root.open(0, "liked"); }
+        play => { root.play(0, "liked"); }
+    }
+    for i in root.count - 1: QuickCard {
+        index: i + 1;
+        x: Math.mod(i + 1, root.cols) * (root.cell + 12px);
+        y: Math.floor((i + 1) / root.cols) * 72px;
+        width: root.cell;
+        entry: root.entries[i];
+        active: root.active-uri == self.entry.uri;
+        clicked => { root.open(1, self.entry.uri); }
+        play => { root.play(1, self.entry.uri); }
     }
 }
 
@@ -356,7 +474,9 @@ component Chip inherits Rectangle {
     height: 32px;
     width: tx.preferred-width + 28px;
     border-radius: 16px;
-    background: root.active ? Theme.text-1 : t.pressed ? Theme.pressed : t.has-hover ? Theme.line-2 : Theme.hover;
+    border-width: Theme.glass && !root.active ? 1px : 0px;
+    border-color: Theme.edge;
+    background: root.active ? Theme.text-1 : t.pressed ? Theme.pressed : t.has-hover ? Theme.line-2 : Theme.glass ? Theme.film : Theme.hover;
     animate background { duration: Theme.fast; }
     tx := Text {
         text: root.text;
@@ -387,9 +507,9 @@ component SearchField inherits Rectangle {
     public function focus-input() { input.focus(); }
     height: 40px;
     border-radius: self.height / 2;
-    background: input.has-focus ? Theme.surface-2 : Theme.hover;
+    background: Theme.glass ? (input.has-focus ? Theme.bg.with-alpha(0.48) : Theme.film) : input.has-focus ? Theme.surface-2 : Theme.hover;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.line-2 : transparent;
+    border-color: input.has-focus ? (Theme.glass ? Theme.rim : Theme.line-2) : Theme.glass ? Theme.edge : transparent;
     animate background, border-color { duration: Theme.fast; }
     HorizontalLayout {
         padding-left: 14px;
@@ -440,6 +560,7 @@ component SearchField inherits Rectangle {
             height: 28px;
             y: (parent.height - self.height) / 2;
             icon: "close";
+            tooltip: "Очистить";
             icon-size: 14px;
             clicked => {
                 root.text = "";
@@ -451,10 +572,10 @@ component SearchField inherits Rectangle {
 }
 
 component QueueLine inherits Rectangle {
+    in property <string> code;
     in property <string> title;
     in property <string> artist;
-    in property <bool> playing;
-    in property <bool> playing-now;
+    in property <bool> manual;
     in property <bool> draggable;
     in property <bool> dragging;
     in property <length> drag-dy;
@@ -471,20 +592,24 @@ component QueueLine inherits Rectangle {
         width: root.width - 16px;
         height: root.height;
         border-radius: 8px;
-        background: root.dragging ? Theme.surface-2 : root.playing ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+        background: root.dragging ? Theme.surface-2 : touch.has-hover ? Theme.hover : transparent;
         drop-shadow-blur: root.dragging ? 16px : 0px;
         drop-shadow-color: #00000080;
-        touch := TouchArea { mouse-cursor: pointer; double-clicked => { root.clicked(); } }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
         HorizontalLayout {
             padding-left: 12px;
             padding-right: 6px;
             spacing: 12px;
-            if root.playing: VerticalLayout { alignment: center; Equalizer { running: root.playing-now; } }
+            Rectangle {
+                width: 22px;
+                if !touch.has-hover: Text { text: root.code; font-size: 12px; color: root.manual ? Theme.accent-ink : Theme.text-3; }
+                if touch.has-hover: Icon { name: "play"; size: 18px; ink: Theme.text-1; }
+            }
             VerticalLayout {
                 alignment: center;
                 spacing: 2px;
                 horizontal-stretch: 1;
-                Text { text: root.title; font-size: 14px; font-weight: 600; color: root.playing ? Theme.accent : Theme.text-1; overflow: elide; }
+                Text { text: root.title; font-size: 14px; font-weight: 600; color: Theme.text-1; overflow: elide; }
                 if root.artist != "": Text { text: root.artist; font-size: 12px; color: Theme.text-2; overflow: elide; }
             }
             // Remove from the queue: shown under the mouse, like the grip.
@@ -492,6 +617,7 @@ component QueueLine inherits Rectangle {
                 width: 28px;
                 visible: touch.has-hover || del.has-hover;
                 Icon { name: "close"; size: 16px; ink: del.has-hover ? Theme.text-1 : Theme.text-3; }
+                Tooltip { text: @markdown("Убрать из очереди"); }
                 del := TouchArea { mouse-cursor: pointer; clicked => { root.removed(); } }
             }
             if root.draggable: Rectangle {
@@ -501,6 +627,7 @@ component QueueLine inherits Rectangle {
                     size: 18px;
                     ink: grip.has-hover || root.dragging ? Theme.text-1 : Theme.text-3;
                 }
+                Tooltip { text: @markdown("Перетащите, чтобы изменить порядок"); }
                 grip := TouchArea {
                     mouse-cursor: root.dragging ? grabbing : grab;
                     property <length> start-y;
@@ -540,7 +667,7 @@ component DeviceItem inherits Rectangle {
         VerticalLayout {
             alignment: center;
             spacing: 2px;
-            Text { text: root.name; font-size: 14px; font-weight: 600; color: root.active ? Theme.accent : Theme.text-1; overflow: elide; }
+            Text { text: root.name; font-size: 14px; font-weight: 600; color: root.active ? Theme.accent-ink : Theme.text-1; overflow: elide; }
             Text { text: root.kind; font-size: 12px; color: Theme.text-3; }
         }
     }
@@ -623,7 +750,9 @@ component SettingsGroup inherits VerticalLayout {
     Text { text: root.title; font-size: 13px; font-weight: 600; color: Theme.text-2; }
     Rectangle {
         border-radius: Layout.radius;
-        background: Theme.surface;
+        background: Theme.card;
+        border-width: Theme.glass ? 1px : 0px;
+        border-color: Theme.edge;
         VerticalLayout {
             padding-top: 4px;
             padding-bottom: 4px;
@@ -755,10 +884,10 @@ component MenuItem inherits Rectangle {
 }
 
 component MenuPanel inherits Rectangle {
-    background: Theme.surface-2;
+    background: Theme.glass && !Theme.dense ? @linear-gradient(145deg, Theme.surface-2.with-alpha(0.96), Theme.surface.with-alpha(0.94)) : Theme.surface-2;
     border-radius: Layout.radius;
     border-width: 1px;
-    border-color: Theme.line;
+    border-color: Theme.glass ? Theme.bevel : Theme.line;
     drop-shadow-blur: 24px;
     drop-shadow-color: #00000099;
     drop-shadow-offset-y: 8px;
@@ -792,7 +921,7 @@ component UpdateCard inherits Rectangle {
         spacing: 8px;
         HorizontalLayout {
             spacing: 8px;
-            VerticalLayout { alignment: center; Icon { name: "sparkle"; size: 16px; ink: Theme.accent; } }
+            VerticalLayout { alignment: center; Icon { name: "sparkle"; size: 16px; ink: Theme.accent-ink; } }
             Text {
                 text: root.state == UpdateState.downloading ? "Скачиваю " + root.version
                     : root.state == UpdateState.installing ? "Устанавливаю " + root.version
@@ -970,6 +1099,122 @@ component LoginScreen inherits Rectangle {
 // ───────────── main window ─────────────
 
 export component AppWindow inherits Window {
+    in property <bool> navidrome;
+    in property <int> mode-index;
+    in property <bool> mode-persisted;
+    in-out property <int> mode-target;
+    in-out property <bool> modes-open;
+    in-out property <string> mode-error;
+    in property <ModeChange> mode-change;
+    out property <bool> mode-busy: root.mode-change != ModeChange.idle;
+    in property <string> server-url;
+    in property <string> server-user;
+    callback switch-mode(int, string, string, string);
+    callback cancel-mode-check();
+    function close-modes() {
+        if root.mode-change == ModeChange.saving { return; }
+        if root.mode-change == ModeChange.checking { root.cancel-mode-check(); }
+        root.modes-open = false;
+        keys.focus();
+    }
+    public function show-modes() {
+        if root.mode-busy { return; }
+        root.mode-target = root.mode-index;
+        root.mode-error = "";
+        root.modes-open = true;
+        keys.focus();
+    }
+    in-out property <bool> liquid-glass <=> Theme.glass;
+    in-out property <bool> reduce-transparency <=> Theme.dense;
+    private property <length> gutter: root.liquid-glass ? (root.width < 1080px ? 8px : 12px) : 0px;
+    private property <length> gap: root.liquid-glass ? 10px : 0px;
+    private property <bool> dock: root.width >= 1330px;
+    private property <length> glass-radius: 24px;
+    private property <length> player-radius: 28px;
+    out property <GlassLayout> glass-layout: {
+        width: round(root.width / 1px), height: round(root.height / 1px),
+        gutter: root.gutter / 1px, gap: root.gap / 1px,
+        sidebar: Layout.sidebar-width / 1px, bar: Layout.bar-height / 1px,
+        queue: root.queue-open && root.dock ? Layout.queue-width / 1px : 0,
+        radius: root.glass-radius / 1px, player-radius: root.player-radius / 1px,
+        bg: Theme.bg, panel: Theme.sidebar, light: Theme.light, dense: Theme.dense,
+    };
+    in property <GlassLayout> rendered-layout;
+    in property <image> glass-scene;
+    out property <bool> scene-ready: root.liquid-glass && root.glass-scene.width > 0 && root.glass-layout == root.rendered-layout;
+    callback prepare-glass();
+    changed glass-layout => { if root.liquid-glass { root.prepare-glass(); } }
+    public function select-style(glass: bool) {
+        if root.liquid-glass != glass {
+            root.liquid-glass = glass;
+            root.prepare-glass();
+            root.settings-changed();
+            if root.mini-open { root.mini-sync(); }
+        }
+    }
+    in property <bool> independent;
+    in property <bool> track-liked;
+    in property <bool> scanning;
+    in property <int> file-count;
+    in property <int> skipped;
+    in property <[string]> music-paths;
+    in-out property <bool> path-open;
+    private property <bool> sources-open;
+    private property <bool> has-collection: root.file-count > 0 || root.pin-count > 0 || root.liked-count > 0 || root.playlists.length > 1;
+    out property <bool> show-sources: root.independent && !root.navidrome && (!root.has-collection || root.sources-open || root.path-open);
+    in-out property <int> search-source;
+    in property <string> source-progress;
+    in property <bool> retry-sources;
+    in property <string> best-provider;
+    in property <bool> has-wave-history;
+    out property <bool> wave-ready: root.independent && !root.navidrome && (root.file-count > 0 || root.liked-count > 0 || root.has-wave-history);
+    in-out property <bool> discover-more;
+    callback play-wave(bool);
+    callback source-changed();
+    in property <bool> music-available;
+    in property <bool> extra-formats;
+    in property <bool> search-pinned;
+    in property <bool> page-pinned;
+    in property <int> pin-count;
+    callback pin(string);
+    function choose-source(index: int) {
+        if root.search-source != index {
+            root.search-source = index;
+            root.source-changed();
+        }
+        root.search-focus += 1;
+    }
+    in-out property <int> library-tab;
+    in property <[TileData]> library-tiles;
+    in property <int> library-page;
+    in property <int> library-pages;
+    callback browse-files(int);
+    callback row-options(int, int) -> RowOptions;
+    property <RowOptions> menu-options;
+    callback favorite-current();
+    callback pick-music(bool);
+    callback add-path(string);
+    callback forget-path(string);
+    callback rescan();
+    callback thumbnail(int,string);
+    callback search-thumbnail(int, string);
+    callback search-art(string, string);
+    // 1 create, 2 add selected track, 3 rename, 4 confirm deletion
+    in-out property <int> mix-dialog;
+    in property <string> mix-title;
+    property <string> mix-name;
+    property <bool> own-list: root.active-uri.starts-with("mix:");
+    callback mix-edit(int,string,string);
+    function save-mix(uri: string) {
+        if self.mix-dialog == 4 || (self.mix-dialog == 2 && uri != "") || self.mix-name != "" {
+            root.mix-edit(self.mix-dialog, uri, self.mix-name);
+            self.mix-dialog = 0;
+        }
+    }
+    changed mix-dialog => {
+        self.mix-name = self.mix-dialog == 3 ? self.page-title : "";
+        if self.mix-dialog == 0 { keys.focus(); }
+    }
     // auth
     in property <AuthView> auth-view: AuthView.checking;
     in property <string> username;
@@ -986,6 +1231,16 @@ export component AppWindow inherits Window {
     in property <string> greeting: "Добрый день";
     // sidebar
     in property <[PlaylistEntry]> playlists;
+    in property <[PlaylistEntry]> source-playlists;
+    in-out property <bool> import-open;
+    in property <bool> import-busy;
+    in property <bool> import-failed;
+    in property <string> import-message;
+    callback import-library(bool,string);
+    public function show-import() {
+        root.import-open = true;
+        keys.focus();
+    }
     in property <int> liked-count;
     in property <string> active-uri;
     in property <string> context-uri;                 // what the queue plays (sidebar marker)
@@ -1005,6 +1260,25 @@ export component AppWindow inherits Window {
     in property <string> page-error;
     in property <[TrackData]> page-tracks;
     in property <[TileData]> page-tiles;
+    in property <[TileData]> artist-lists;
+    in-out property <int> artist-tab; // 0 all songs, 1 releases, 2 playlists
+    in-out property <length> artist-scroll;
+    private property <bool> artist-page: self.independent && self.page-kind == 3;
+    private property <bool> artist-cards: self.artist-page && self.artist-tab != 0;
+    private property <bool> track-list: self.page-kind != 3 || (self.independent && !self.artist-cards);
+    private property <[TileData]> artist-groups: self.artist-tab == 1 ? self.page-tiles : self.artist-lists;
+    in-out property <string> artist-filter;
+    in property <[TileData]> artist-matches;
+    private property <[TileData]> artist-items: self.artist-filter == "" ? self.artist-groups : self.artist-matches;
+    callback artist-filter-edited(string);
+    callback leave-collection();
+    function artist-section(tab: int) {
+        if self.artist-tab != tab {
+            self.artist-scroll = 0px;
+            self.artist-filter = "";
+            self.artist-tab = tab;
+        }
+    }
     in-out property <string> page-filter;
     in-out property <int> page-sort;                  // 0 as listed, 1 title, 2 artist, 3 album, 4 duration
     in property <[string]> page-sort-labels: ["По порядку", "По названию", "По исполнителю", "По альбому", "По длительности"];
@@ -1019,8 +1293,18 @@ export component AppWindow inherits Window {
     in property <[TileData]> search-playlists;
     in property <TileData> search-best;
     in property <bool> search-has-best;
+    in property <[string]> recent-queries;
+    callback forget-query(int);
+    private property <bool> search-start: root.independent && root.search-query == "";
+    public function revisit-query(query: string) {
+        root.search-query = query;
+        root.search-tab = 0;
+        root.search-edited(query);
+        root.search-focus += 1;
+    }
     in property <string> search-status: "Найдите трек, альбом, исполнителя или вставьте ссылку";
     in property <bool> search-status-error;
+    property <bool> empty-tab: root.search-status == "" && ((root.search-tab == 1 && root.search-tracks.length == 0) || (root.search-tab == 2 && root.search-albums.length == 0) || (root.search-tab == 3 && root.search-artists.length == 0) || (root.search-tab == 4 && root.search-playlists.length == 0));
     in property <string> search-hint;
     in property <bool> search-more;
     in property <bool> search-loading-more;
@@ -1030,8 +1314,15 @@ export component AppWindow inherits Window {
     in property <string> track-artists;
     in property <string> track-context;
     in property <image> track-image;
+    in property <string> track-art-url;
     in property <bool> track-has-image;
+    callback request-sleeve(string);
+    private property <string> wanted-sleeve: root.listening && !root.lyrics-open && root.track-has-image ? root.track-art-url : "";
+    changed wanted-sleeve => {
+        if self.wanted-sleeve != "" { self.request-sleeve(self.wanted-sleeve); }
+    }
     in property <image> track-backdrop;               // tiny copy of the cover; scaled up it is a blur
+    pure callback listening-backdrop(image, color, float, bool) -> image;
     in property <int> position-ms;
     in property <int> duration-ms;
     in-out property <int> volume-level: 70;
@@ -1048,6 +1339,7 @@ export component AppWindow inherits Window {
     in property <bool> shuffle-on;
     in property <int> repeat-mode;                    // 0 off, 1 all, 2 one
     // lyrics
+    in-out property <bool> listening;
     in-out property <bool> lyrics-open;
     in property <[LyricRow]> lyrics;
     in property <bool> lyrics-synced;
@@ -1149,7 +1441,7 @@ export component AppWindow inherits Window {
     in property <[string]> audio-devices;
     in property <int> cache-used-mb;
     // right-click menu over a track row
-    property <int> menu-source;                       // 0 page, 1 search, 2 history
+    property <int> menu-source;                       // 0 page, 1 search, 2 history, 3 captured search row
     property <int> menu-index;
     property <length> menu-x;
     property <length> menu-y;
@@ -1157,6 +1449,8 @@ export component AppWindow inherits Window {
     property <int> drag-index: -1;
     property <length> drag-dy;
     property <bool> playing-now: root.play-view == PlayView.playing;
+    private property <string> playback-label: root.resume-pending ? "Продолжить с того же места" : root.playing-now ? "Сейчас играет"
+        : root.play-view == PlayView.loading ? "Загрузка…" : root.play-view == PlayView.stopped ? "Прослушано" : "На паузе";
     // Bumped to put the keyboard into the search field.
     property <int> search-focus;
     in-out property <length> coll-scroll;             // collection list scroll (header collapses)
@@ -1164,6 +1458,7 @@ export component AppWindow inherits Window {
     // which clamps the scroll, which would change the header again (a binding loop on short
     // pages such as an artist's). Collapses past 24 px, expands only back at the top.
     property <bool> coll-compact: false;
+    private property <bool> artist-compact: false;
 
     callback login();
     callback cancel-login();
@@ -1247,10 +1542,11 @@ export component AppWindow inherits Window {
     }
 
     public function show-row-menu(source: int, index: int, x: length, y: length) {
-        self.menu-source = source;
+        self.menu-source = self.independent && source == 1 ? 3 : source;
         self.menu-index = index;
+        self.menu-options = self.row-options(source, index);
         self.menu-x = min(x, self.width - 250px);
-        self.menu-y = min(y, self.height - 230px);
+        self.menu-y = min(y, self.height - 305px);
         row-menu.show();
     }
 
@@ -1259,6 +1555,32 @@ export component AppWindow inherits Window {
         self.palette-query = "";
         self.palette-index = 0;
         self.palette-opened();
+    }
+
+    function navigate(page: Page) {
+        root.lyrics-open = false;
+        root.listening = false;
+        root.page = page;
+    }
+
+    function add-music() {
+        root.navigate(Page.library);
+        root.sources-open = true;
+    }
+
+    public function show-listening() {
+        if root.track-title == "" { root.find-music(); return; }
+        keys.focus();
+        root.lyrics-open = false;
+        root.listening = !root.listening;
+    }
+
+    function find-music() {
+        root.listening = false;
+        root.lyrics-open = false;
+        if !root.dock { root.queue-open = false; }
+        root.page = Page.search;
+        root.search-focus += 1;
     }
 
     function toggle-lyrics() {
@@ -1313,15 +1635,17 @@ export component AppWindow inherits Window {
         MenuPanel {
             MenuItem { icon: "play"; text: "Играть следующим"; clicked => { root.row-action(root.menu-source, root.menu-index, 5); } }
             MenuItem { icon: "queue"; text: "В конец очереди"; clicked => { root.row-action(root.menu-source, root.menu-index, 0); } }
+            MenuItem { icon: "plus"; text: "В плейлист…"; clicked => { root.row-action(root.menu-source,root.menu-index,6); } }
+            if root.own-list && root.menu-source == 0: MenuItem { icon: "close"; text: "Убрать из плейлиста"; clicked => { root.row-action(root.menu-source,root.menu-index,7); } }
             MenuItem { icon: "radio"; text: "Радио по треку"; clicked => { root.row-action(root.menu-source, root.menu-index, 4); } }
             MenuItem {
                 icon: "heart";
-                text: root.menu-source == 0 && root.page-kind == 0 ? "Убрать из любимых" : "В любимые";
+                text: root.menu-options.liked ? "Убрать из любимых" : "В любимые";
                 clicked => { root.row-action(root.menu-source, root.menu-index, 3); }
             }
             Rectangle { height: 1px; background: Theme.line; }
-            MenuItem { icon: "user"; text: "К исполнителю"; clicked => { root.row-action(root.menu-source, root.menu-index, 1); } }
-            MenuItem { icon: "library"; text: "К альбому"; clicked => { root.row-action(root.menu-source, root.menu-index, 2); } }
+            if root.menu-options.artist: MenuItem { icon: "user"; text: "К исполнителю"; clicked => { root.row-action(root.menu-source, root.menu-index, 1); } }
+            if root.menu-options.album: MenuItem { icon: "library"; text: "К альбому"; clicked => { root.row-action(root.menu-source, root.menu-index, 2); } }
         }
     }
 
@@ -1336,20 +1660,47 @@ export component AppWindow inherits Window {
     default-font-size: 14px;
 
     changed page => {
+        if self.page != Page.library {
+            self.sources-open = false;
+            self.path-open = false;
+        }
+        if self.independent && self.page != Page.collection && self.page-loading && self.active-uri != "" {
+            root.leave-collection();
+        }
         if self.page != Page.search { keys.focus(); }
         if self.page == Page.settings { root.refresh-audio-devices(); }
         if self.page == Page.stats { root.stats-opened(); }
         if self.page == Page.wrapped { root.wrapped-opened(-1); }
         self.lyrics-open = false;
+        self.listening = false;
     }
     // The scroll position is set from Rust: 0 for a new page, where it was for one seen before.
-    changed active-uri => { self.coll-compact = self.coll-scroll < -24px; }
+    changed active-uri => {
+        self.coll-compact = self.coll-scroll < -24px;
+        self.listening = false;
+        self.lyrics-open = false;
+    }
+    changed artist-scroll => {
+        if self.artist-scroll < -24px { self.artist-compact = true; }
+        else if self.artist-scroll >= 0 { self.artist-compact = false; }
+    }
     changed coll-scroll => {
         if self.coll-scroll < -24px { self.coll-compact = true; }
         else if self.coll-scroll >= 0 { self.coll-compact = false; }
     }
     changed track-image => { if root.mini-open { root.mini-sync(); } }
-    changed track-title => { if root.mini-open { root.mini-sync(); } }
+    private property <bool> track-swapping;
+    swap-timer := Timer {
+        interval: 40ms;
+        running: false;
+        triggered => { self.running = false; root.track-swapping = false; }
+    }
+    changed track-title => {
+        root.track-swapping = true;
+        swap-timer.running = true;
+        if root.mini-open { root.mini-sync(); }
+        if root.track-title == "" { root.listening = false; }
+    }
     changed play-view => { if root.mini-open { root.mini-sync(); } }
     changed accent-now => { if root.mini-open { root.mini-sync(); } }
     changed palette-open => {
@@ -1360,9 +1711,29 @@ export component AppWindow inherits Window {
         height: root.height;
         init => { self.focus(); }
         key-pressed(e) => {
+            if root.import-open {
+                if e.text == Key.Escape { root.import-open = false; keys.focus(); return accept; }
+                return reject;
+            }
+            if root.modes-open {
+                if e.text == Key.Escape { root.close-modes(); return accept; }
+                return reject;
+            }
             if root.auth-view != AuthView.logged-in { return reject; }
+            if root.mix-dialog != 0 {
+                if e.text == Key.Escape { root.mix-dialog = 0; return accept; }
+                return reject;
+            }
             if e.modifiers.control && (e.text == "k" || e.text == "K" || e.text == "л" || e.text == "Л") {
                 root.open-palette();
+                return accept;
+            }
+            if e.modifiers.control && (e.text == "g" || e.text == "G" || e.text == "п" || e.text == "П") {
+                root.select-style(!root.liquid-glass);
+                return accept;
+            }
+            if e.modifiers.control && (e.text == "e" || e.text == "E" || e.text == "у" || e.text == "У") {
+                root.show-listening();
                 return accept;
             }
             if e.text == " " { root.toggle-play(); return accept; }
@@ -1379,8 +1750,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if e.text == "/" || (e.modifiers.control && (e.text == "f" || e.text == "а")) {
-                root.page = Page.search;
-                root.search-focus += 1;
+                root.find-music();
                 return accept;
             }
             if e.text == Key.RightArrow {
@@ -1398,6 +1768,9 @@ export component AppWindow inherits Window {
             }
             if e.text == Key.Escape {
                 if root.lyrics-open { root.lyrics-open = false; return accept; }
+                if root.queue-open && !root.dock { root.queue-open = false; return accept; }
+                if root.listening { root.listening = false; return accept; }
+                if root.queue-open { root.queue-open = false; return accept; }
                 if root.page == Page.collection { root.back(); return accept; }
             }
             reject
@@ -1413,14 +1786,34 @@ export component AppWindow inherits Window {
             reopen => { root.reopen-login(); }
         }
 
+        if root.auth-view == AuthView.logged-in && Theme.glass: Rectangle {
+            if !root.scene-ready: Backdrop { }
+            if root.scene-ready: Image {
+                width: parent.width;
+                height: parent.height;
+                image-fit: fill;
+                image-rendering: smooth;
+                source: root.glass-scene;
+            }
+        }
         if root.auth-view == AuthView.logged-in: VerticalLayout {
-            HorizontalLayout {
+            padding: root.gutter;
+            spacing: root.gap;
+            Rectangle {
                 vertical-stretch: 1;
+                min-height: 0px;
+                clip: true;
+                HorizontalLayout {
+                    x: 0;
+                    width: parent.width - (root.dock && root.queue-open ? queue-panel.width + root.gap : 0px);
+                    height: parent.height;
+                    spacing: root.gap;
 
                 // ── sidebar
                 Rectangle {
                     width: Layout.sidebar-width;
-                    background: Theme.sidebar;
+                    background: Theme.glass ? transparent : Theme.sidebar;
+                    if Theme.glass && !root.scene-ready: Pane { radius: root.glass-radius; }
                     VerticalLayout {
                         padding: 12px;
                         spacing: 2px;
@@ -1428,12 +1821,17 @@ export component AppWindow inherits Window {
                             height: 52px;
                             padding-left: 8px;
                             Logo { }
+                            Rectangle { horizontal-stretch: 1; }
+                            GlassButton { y: 11px; clicked => { root.select-style(!root.liquid-glass); } }
+                            Rectangle { width: 4px; }
                         }
                         // quick jump
                         Rectangle {
                             height: 38px;
                             border-radius: 19px;
-                            background: qj.has-hover ? Theme.line-2 : Theme.hover;
+                            background: qj.has-hover ? Theme.line-2 : Theme.glass ? Theme.film : Theme.hover;
+                            border-width: Theme.glass ? 1px : 0px;
+                            border-color: Theme.edge;
                             animate background { duration: Theme.fast; }
                             HorizontalLayout {
                                 padding-left: 12px;
@@ -1446,66 +1844,118 @@ export component AppWindow inherits Window {
                                     height: 22px;
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 5px;
-                                    background: Theme.surface-2;
+                                    background: Theme.glass ? Theme.bg.with-alpha(0.35) : Theme.surface-2;
                                     kt := Text { text: "Ctrl K"; font-size: 11px; color: Theme.text-3; }
                                 }
                             }
                             qj := TouchArea { mouse-cursor: pointer; clicked => { root.open-palette(); } }
                         }
                         Rectangle { height: 8px; }
-                        NavItem { icon: "home"; label: "Главная"; active: root.page == Page.home; clicked => { root.page = Page.home; } }
-                        NavItem { icon: "search"; label: "Поиск"; active: root.page == Page.search; clicked => { root.page = Page.search; } }
-                        NavItem { icon: "library"; label: "Медиатека"; active: root.page == Page.library || root.page == Page.collection; clicked => { root.page = Page.library; } }
-                        NavItem { icon: "stats"; label: "Статистика"; active: root.page == Page.stats; clicked => { root.page = Page.stats; } }
-                        NavItem { icon: "sparkle"; label: "Итоги года"; active: root.page == Page.wrapped; clicked => { root.page = Page.wrapped; } }
+                        // One moving selection behind stationary, immediately clickable rows.
+                        Rectangle {
+                            height: nav-list.preferred-height;
+                            Rectangle {
+                                y: search-nav.active ? search-nav.y : library-nav.active ? library-nav.y
+                                    : stats-nav.active ? stats-nav.y : wrapped-nav.active ? wrapped-nav.y : home-nav.y;
+                                height: home-nav.height;
+                                opacity: root.page == Page.settings ? 0 : 1;
+                                animate y { duration: 245ms; easing: cubic-bezier(0.2, 0.8, 0.25, 1); }
+                                animate opacity { duration: Theme.fast; }
+                                border-radius: Theme.glass ? self.height / 2 : 8px;
+                                border-width: Theme.glass ? 1px : 0px;
+                                border-color: Theme.bevel;
+                                background: Theme.glass ? (Theme.light ? #ffffffb0 : #ffffff20) : Theme.selected;
+                                if !Theme.glass: Rectangle {
+                                    x: 0;
+                                    width: 3px;
+                                    height: 18px;
+                                    border-radius: 2px;
+                                    background: Theme.accent;
+                                }
+                            }
+                            nav-list := VerticalLayout {
+                                spacing: 2px;
+                                home-nav := NavItem { icon: "home"; label: "Главная"; active: root.page == Page.home; clicked => { root.navigate(Page.home); } }
+                                search-nav := NavItem { icon: "search"; label: "Поиск"; active: root.page == Page.search; clicked => { root.find-music(); } }
+                                library-nav := NavItem { icon: "library"; label: "Медиатека"; active: root.page == Page.library || root.page == Page.collection; clicked => { root.navigate(Page.library); } }
+                                stats-nav := NavItem { icon: "stats"; label: "Статистика"; active: root.page == Page.stats; clicked => { root.navigate(Page.stats); } }
+                                wrapped-nav := NavItem { icon: "sparkle"; label: "Итоги года"; active: root.page == Page.wrapped; clicked => { root.navigate(Page.wrapped); } }
+                            }
+                        }
                         Rectangle { height: 12px; }
                         Rectangle { height: 1px; background: Theme.line; }
-                        HorizontalLayout {
-                            height: 40px;
-                            padding-left: 8px;
-                            spacing: 6px;
-                            Text { text: "Умные плейлисты"; font-size: 13px; font-weight: 600; color: smart-head.has-hover ? Theme.text-1 : Theme.text-2; vertical-alignment: center; }
-                            VerticalLayout {
-                                alignment: center;
-                                Icon { name: root.smart-collapsed ? "forward" : "down"; size: 14px; ink: Theme.text-3; }
-                            }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                smart-head := TouchArea { mouse-cursor: pointer; clicked => { root.smart-collapsed = !root.smart-collapsed; root.settings-changed(); } }
-                            }
-                            IconButton { y: 2px; icon: "plus"; icon-size: 16px; tooltip: "Новый умный плейлист"; clicked => { root.smart-new(); } }
-                        }
-                        if !root.smart-collapsed: VerticalLayout {
-                            for p in root.smart-playlists: SmartRow {
-                                name: p.name;
-                                active: root.active-uri == p.uri && root.page == Page.collection;
-                                playing: root.context-uri == p.uri;
-                                clicked => { root.open(1, p.uri); }
-                            }
-                        }
-                        HorizontalLayout {
-                            height: 40px;
-                            padding-left: 8px;
-                            Text { text: "Плейлисты"; font-size: 13px; font-weight: 600; color: Theme.text-2; vertical-alignment: center; }
-                        }
-                        SidebarRow {
-                            liked: true;
-                            name: "Любимые треки";
-                            sub: Ru.tracks(root.liked-count);
-                            active: root.active-uri == "liked" && root.page == Page.collection;
-                            playing: root.context-uri == "liked";
-                            clicked => { root.open-liked(); }
-                        }
-                        ListView {
+                        ScrollView {
                             vertical-stretch: 1;
-                            for p in root.playlists: SidebarRow {
-                                name: p.name;
-                                sub: p.owner != "" ? p.owner : Ru.tracks(p.count);
-                                image: p.image;
-                                has-image: p.has-image;
-                                active: root.active-uri == p.uri && root.page == Page.collection;
-                                playing: root.context-uri == p.uri;
-                                clicked => { root.open(1, p.uri); }
+                            min-height: 0px;
+                            VerticalLayout {
+                                alignment: start;
+                                HorizontalLayout {
+                                    height: 40px;
+                                    padding-left: 8px;
+                                    Text { text: "Коллекция"; horizontal-stretch: 1; font-size: 13px; font-weight: 600; color: Theme.text-2; vertical-alignment: center; }
+                                    IconButton { y: 2px; icon: "import"; icon-size: 17px; tooltip: "Импорт медиатеки"; clicked => { root.show-import(); } }
+                                    IconButton { y: 2px; icon: "plus"; icon-size: 17px; tooltip: "Создать плейлист"; clicked => { root.mix-dialog = 1; } }
+                                }
+                                SidebarRow {
+                                    liked: true;
+                                    name: "Любимые треки";
+                                    sub: Ru.tracks(root.liked-count);
+                                    active: root.active-uri == "liked" && root.page == Page.collection;
+                                    playing: root.context-uri == "liked";
+                                    clicked => { root.open-liked(); }
+                                }
+                                VerticalLayout {
+                                    for p in root.playlists: SidebarRow {
+                                        name: p.name;
+                                        sub: p.owner != "" ? p.owner : Ru.tracks(p.count);
+                                        image: p.image;
+                                        has-image: p.has-image;
+                                        active: root.active-uri == p.uri && root.page == Page.collection;
+                                        playing: root.context-uri == p.uri;
+                                        clicked => { root.open(1, p.uri); }
+                                    }
+                                }
+                                if root.source-playlists.length > 0: VerticalLayout {
+                                    HorizontalLayout {
+                                        height: 40px; padding-left: 8px;
+                                        Text { text: root.navidrome ? "Navidrome" : "Spotify"; font-size: 13px; font-weight: 600; color: Theme.text-2; horizontal-stretch: 1; vertical-alignment: center; }
+                                        IconButton { y: 2px; icon: "refresh"; tooltip: "Обновить источник"; clicked => { root.rescan(); } }
+                                    }
+                                    for p in root.source-playlists: SidebarRow {
+                                        name: p.name;
+                                        sub: Ru.tracks(p.count);
+                                        active: root.active-uri == p.uri && root.page == Page.collection;
+                                        playing: root.context-uri == p.uri;
+                                        clicked => { root.open(1, p.uri); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    height: 40px;
+                                    padding-left: 8px;
+                                    spacing: 6px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 6px;
+                                            Text { text: "Умные плейлисты"; font-size: 13px; font-weight: 600; color: smart-head.has-hover ? Theme.text-1 : Theme.text-2; vertical-alignment: center; }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Icon { name: root.smart-collapsed ? "forward" : "down"; size: 14px; ink: Theme.text-3; }
+                                            }
+                                        }
+                                        smart-head := TouchArea { mouse-cursor: pointer; clicked => { root.smart-collapsed = !root.smart-collapsed; root.settings-changed(); } }
+                                    }
+                                    IconButton { y: 2px; icon: "plus"; icon-size: 16px; tooltip: "Новый умный плейлист"; clicked => { root.smart-new(); } }
+                                }
+                                if !root.smart-collapsed: VerticalLayout {
+                                    for p in root.smart-playlists: SmartRow {
+                                        name: p.name;
+                                        active: root.active-uri == p.uri && root.page == Page.collection;
+                                        playing: root.context-uri == p.uri;
+                                        clicked => { root.open(1, p.uri); }
+                                    }
+                                }
                             }
                         }
                         if root.update-known && !root.update-hidden: UpdateCard {
@@ -1521,7 +1971,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             height: 52px;
                             padding-left: 8px;
-                            spacing: 10px;
+                            spacing: 5px;
                             Rectangle {
                                 width: 30px;
                                 height: 30px;
@@ -1534,23 +1984,37 @@ export component AppWindow inherits Window {
                                     font-size: 14px;
                                     color: Theme.on-accent;
                                 }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.show-modes(); } }
                             }
                             VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 spacing: 1px;
-                                Text { text: root.username; font-size: 13px; color: Theme.text-1; overflow: elide; }
+                                Text { text: root.navidrome ? "Navidrome" : root.independent ? "Без аккаунта" : "Spotify · " + root.username; font-size: 13px; color: Theme.text-1; overflow: elide;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.show-modes(); } }
+                                }
                                 Text {
-                                    text: root.offline ? "Переподключение…" : "Premium";
+                                    text: root.navidrome ? (root.scanning ? "Загрузка…" : Ru.tracks(root.file-count)) : root.offline ? "Нет связи" : "Сменить режим";
+                                    overflow: elide;
                                     font-size: 11px;
                                     color: root.offline ? Theme.danger : Theme.text-3;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.show-modes(); } }
                                 }
+                            }
+                            IconButton {
+                                width: 28px;
+                                y: (parent.height - self.height) / 2;
+                                icon: "down";
+                                icon-size: 16px;
+                                tooltip: "Режим прослушивания";
+                                clicked => { root.show-modes(); }
                             }
                             IconButton {
                                 y: (parent.height - self.height) / 2;
                                 icon: "settings";
+                                tooltip: "Настройки";
                                 active: root.page == Page.settings;
-                                clicked => { root.page = Page.settings; }
+                                clicked => { root.navigate(Page.settings); }
                             }
                         }
                     }
@@ -1560,120 +2024,111 @@ export component AppWindow inherits Window {
                 Rectangle {
                     horizontal-stretch: 1;
                     clip: true;
+                    border-radius: Theme.glass ? root.glass-radius : 0px;
+                    if Theme.glass && !root.scene-ready: Pane { radius: root.glass-radius; content: true; }
                     // tint from the open page's cover (or the playing track on home)
-                    Rectangle {
+                    if !root.listening && !root.lyrics-open && (root.page == Page.collection || root.page == Page.home): Rectangle {
                         height: 340px;
                         y: 0;
-                        background: @linear-gradient(180deg, (root.page == Page.collection ? Theme.page-accent : Theme.accent).with-alpha(root.page == Page.collection ? 0.42 : root.page == Page.home ? 0.22 : 0.0) 0%, Theme.bg.with-alpha(0) 100%);
+                        background: @linear-gradient(180deg, (root.page == Page.collection ? Theme.page-accent : Theme.accent).with-alpha(root.page == Page.collection ? (Theme.glass ? 0.28 : 0.42) : Theme.glass ? 0.05 : 0.22) 0%, Theme.bg.with-alpha(0) 100%);
                         animate background { duration: Theme.slow; }
                     }
 
                     if root.page == Page.home: PageIn {
+                        visible: !root.listening && !root.lyrics-open;
                         ScrollView {
                             VerticalLayout {
                                 alignment: start;
                                 padding-left: Layout.page-x;
                                 padding-right: Layout.page-x;
-                                padding-top: 28px;
+                                padding-top: self.spacing;
                                 padding-bottom: 32px;
-                                spacing: 28px;
-                                // quick access: Liked + first playlists, two columns
-                                Rectangle {
-                                    property <int> cols: self.width > 900px ? 3 : 2;
-                                    property <int> count: min(root.playlists.length + 1, cols * 2);
-                                    property <length> cw: (self.width - (cols - 1) * 12px) / cols;
-                                    height: Math.ceil(count / cols) * 72px - 12px;
-                                    QuickCard {
-                                        x: 0;
-                                        y: 0;
-                                        width: parent.cw;
-                                        liked: true;
-                                        entry: { name: "Любимые треки" };
-                                        active: root.context-uri == "liked";
-                                        clicked => { root.open-liked(); }
-                                        play => { root.play-collection(0, "liked"); }
+                                spacing: root.height < 680px ? 16px : root.independent ? 24px : 28px;
+                                if root.independent: HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        horizontal-stretch: 1;
+                                        Text { text: root.greeting; font-family: Fonts.display; font-weight: 700; font-size: 30px; color: Theme.text-1; }
+                                        Caption { text: root.date-label; font-size: 13px; }
                                     }
-                                    for p[i] in root.playlists: QuickCard {
-                                        visible: i + 1 < parent.count;
-                                        index: i + 1;
-                                        x: Math.mod(i + 1, parent.cols) * (parent.cw + 12px);
-                                        y: Math.floor((i + 1) / parent.cols) * 72px;
-                                        width: parent.cw;
-                                        entry: p;
-                                        active: root.context-uri == p.uri;
-                                        clicked => { root.open(1, p.uri); }
-                                        play => { root.play-collection(1, p.uri); }
+                                    VerticalLayout { width: 165px; alignment: center; Button { text: "Найти музыку"; icon: "search"; clicked => { root.find-music(); } } }
+                                    VerticalLayout { width: 138px; alignment: center; Button { text: root.navidrome ? "Обновить" : "Добавить"; icon: root.navidrome ? "refresh" : "plus"; kind: ButtonKind.primary; clicked => { if root.navidrome { if !root.scanning { root.rescan(); } } else { root.add-music(); } } } }
+                                }
+                                if root.independent || root.track-title != "": Discover {
+                                    server: root.navidrome;
+                                    server-caption: root.scanning ? "Загружаем медиатеку…" : Ru.tracks(root.file-count) + " на сервере";
+                                    wave: root.wave-ready;
+                                    swapping: root.track-swapping;
+                                    discover-more: root.discover-more;
+                                    title: root.track-title;
+                                    artist: root.track-artists;
+                                    status: root.playback-label;
+                                    playing: root.playing-now || root.play-view == PlayView.loading;
+                                    artwork: root.track-image;
+                                    backdrop: root.track-backdrop;
+                                    loaded: root.track-has-image;
+                                    open(artist) => { root.open-playing(artist); }
+                                    expand => { root.show-listening(); }
+                                    radio => { root.radio-current(); }
+                                    lyrics => { root.toggle-lyrics(); }
+                                    browse => {
+                                        if root.wave-ready { root.discover-more = !root.discover-more; }
+                                        else { root.open(1, root.navidrome ? "nav:all" : "audius:chart:week"); }
+                                    }
+                                    play => {
+                                        if root.track-title != "" { root.toggle-play(); }
+                                        else if root.wave-ready { root.play-wave(root.discover-more); }
+                                        else { root.play-collection(1, root.navidrome ? "nav:all" : "audius:chart:week"); }
                                     }
                                 }
-                                // now playing / continue
-                                if root.track-title != "": Rectangle {
-                                    height: 200px;
-                                    border-radius: 14px;
-                                    clip: true;
-                                    background: Theme.surface;
-                                    if root.track-has-image: Image {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        source: root.track-backdrop;
-                                        image-fit: cover;
-                                        image-rendering: smooth;
-                                        opacity: 0.55;
-                                    }
-                                    Rectangle {
-                                        background: @linear-gradient(90deg, #000000A0 0%, #00000040 100%);
-                                    }
+                                Shortcuts {
+                                    entries: root.playlists;
+                                    liked-count: root.liked-count;
+                                    active-uri: root.context-uri;
+                                    wide: !root.independent;
+                                    open(kind, uri) => { if kind == 0 { root.open-liked(); } else { root.open(kind, uri); } }
+                                    play(kind, uri) => { root.play-collection(kind, uri); }
+                                }
+                                if root.wave-ready && root.track-title != "": Rectangle {
+                                    height: 76px;
+                                    border-radius: 16px;
+                                    background: @linear-gradient(105deg, Theme.accent.with-alpha(0.19), Theme.card);
+                                    border-width: 1px;
+                                    border-color: Theme.glass ? Theme.bevel : Theme.line;
                                     HorizontalLayout {
-                                        padding: 20px;
-                                        spacing: 24px;
-                                        Cover {
-                                            width: 160px;
-                                            height: 160px;
-                                            radius: 8px;
-                                            source: root.track-image;
-                                            loaded: root.track-has-image;
-                                            drop-shadow-blur: 24px;
-                                            drop-shadow-color: #00000080;
+                                        spacing: 12px;
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        Rectangle {
+                                            width: 44px;
+                                            for i in 7: Rectangle {
+                                                x: 2px + i * 6px;
+                                                width: 3px;
+                                                height: 9px + Math.mod(i * 3, 5) * 6px;
+                                                border-radius: 1.5px;
+                                                background: Theme.accent-ink;
+                                            }
                                         }
                                         VerticalLayout {
                                             alignment: center;
-                                            spacing: 8px;
                                             horizontal-stretch: 1;
-                                            Text {
-                                                text: root.resume-pending ? "Продолжить с того же места" : root.play-view == PlayView.playing ? "Сейчас играет" : "На паузе";
-                                                font-size: 12px;
-                                                font-weight: 600;
-                                                color: #FFFFFFB0;
-                                            }
-                                            Text {
-                                                text: root.track-title;
-                                                font-family: Fonts.display;
-                                                font-weight: 700;
-                                                font-size: 34px;
-                                                color: #FFFFFF;
-                                                opacity: hero-title-t.has-hover ? 0.85 : 1;
-                                                overflow: elide;
-                                                hero-title-t := TouchArea { mouse-cursor: pointer; clicked => { root.open-playing(false); } }
-                                            }
-                                            Text {
-                                                text: root.track-artists;
-                                                font-size: 15px;
-                                                color: hero-artist-t.has-hover ? #FFFFFF : #FFFFFFC0;
-                                                overflow: elide;
-                                                hero-artist-t := TouchArea { mouse-cursor: pointer; clicked => { root.open-playing(true); } }
-                                            }
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                alignment: start;
-                                                padding-top: 8px;
-                                                PlayButton {
-                                                    size: 48px;
-                                                    playing: root.play-view == PlayView.playing || root.play-view == PlayView.loading;
-                                                    clicked => { root.toggle-play(); }
-                                                }
-                                                Button { y: 5px; text: "Радио"; icon: "radio"; clicked => { root.radio-current(); } }
-                                                Button { y: 5px; text: "Текст"; icon: "lyrics"; clicked => { root.toggle-lyrics(); } }
+                                            spacing: 2px;
+                                            Heading { text: "Моя волна"; font-size: 19px; }
+                                            Caption {
+                                                color: Theme.text-2;
+                                                text: root.discover-more ? "Больше новых треков" : "Из медиатеки и истории";
                                             }
                                         }
+                                        VerticalLayout { alignment: center; Chip {
+                                            text: "Больше нового";
+                                            active: root.discover-more;
+                                            clicked => { root.discover-more = !root.discover-more; }
+                                        } }
+                                        VerticalLayout { width: 132px; alignment: center; Button {
+                                            icon: "play"; text: "Слушать"; kind: ButtonKind.primary;
+                                            clicked => { root.play-wave(root.discover-more); }
+                                        } }
                                     }
                                 }
                                 if root.recent-tiles.length > 0: VerticalLayout {
@@ -1688,11 +2143,19 @@ export component AppWindow inherits Window {
                                 }
                                 VerticalLayout {
                                     spacing: 14px;
-                                    Heading { text: root.home-tiles.length > 0 && root.home-tiles[0].kind == 2 ? "Альбомы" : "Ваши плейлисты"; }
-                                    if root.home-tiles.length == 0: Text { text: "Загружаем медиатеку…"; color: Theme.text-3; }
+                                    HorizontalLayout {
+                                        Heading {
+                                            horizontal-stretch: 1;
+                                            text: root.navidrome ? "Альбомы на сервере" : root.independent ? "Чарты Audius" : root.home-tiles.length > 0 && root.home-tiles[0].kind == 2 ? "Альбомы" : "Ваши плейлисты";
+                                        }
+                                        if root.independent && !root.navidrome: Caption { text: "За неделю"; font-size: 13px; vertical-alignment: center; }
+                                    }
+                                    if root.home-tiles.length == 0: Text { text: root.navidrome && !root.scanning ? "Нет альбомов. Проверьте подключение и обновите медиатеку." : "Загружаем медиатеку…"; color: Theme.text-3; }
                                     TileGrid {
                                         tiles: root.home-tiles;
-                                        limit: self.cols * 2;
+                                        poster: root.independent;
+                                        min-cell: root.independent ? 174px : 180px;
+                                        limit: root.independent ? 8 : self.cols * 2;
                                         open(k, u) => { root.open(k, u); }
                                         play(k, u) => { root.play-collection(k, u); }
                                     }
@@ -1702,6 +2165,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.page == Page.search: PageIn {
+                        visible: !root.listening && !root.lyrics-open;
                         VerticalLayout {
                             padding-top: 24px;
                             HorizontalLayout {
@@ -1713,7 +2177,7 @@ export component AppWindow inherits Window {
                                     max-width: 640px;
                                     font-size: 16px;
                                     text <=> root.search-query;
-                                    placeholder: "Трек, альбом, исполнитель или ссылка open.spotify.com";
+                                    placeholder: root.navidrome ? "Поиск в Navidrome" : root.independent ? (root.search-source == 3 ? "Поиск везде" : root.search-source == 1 ? "Поиск на компьютере" : root.search-source == 2 ? "Песня, исполнитель или ссылка" : "Трек, исполнитель или ссылка Audius") : "Трек, альбом, исполнитель или ссылка open.spotify.com";
                                     init => { self.focus-input(); }
                                     edited(t) => { root.search-edited(t); }
                                     accepted(t) => { root.search-accepted(t); }
@@ -1721,10 +2185,20 @@ export component AppWindow inherits Window {
                                     escape => { root.search-query = ""; root.search-edited(""); }
                                     leave => { keys.focus(); }
                                 }
-                                if root.search-hint != "": Text {
+                                if root.independent && !root.navidrome: VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Chip { text: "Везде"; active: root.search-source == 3; clicked => { root.choose-source(3); } }
+                                        Chip { text: "YouTube Music"; active: root.search-source == 2; clicked => { root.choose-source(2); } }
+                                        Chip { text: "Audius"; active: root.search-source == 0; clicked => { root.choose-source(0); } }
+                                        Chip { text: "Мои файлы"; active: root.search-source == 1; clicked => { root.choose-source(1); } }
+                                    }
+                                }
+                                if root.search-hint != "" && !root.independent: Text {
                                     text: root.search-hint;
                                     font-size: 13px;
-                                    color: Theme.accent;
+                                    color: Theme.accent-ink;
                                     vertical-alignment: center;
                                 }
                             }
@@ -1741,33 +2215,202 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if root.search-status != "": VerticalLayout {
+                            if root.independent && root.search-source == 3 && root.source-progress != "": HorizontalLayout {
+                                padding-left: Layout.page-x;
+                                padding-right: Layout.page-x;
+                                padding-bottom: 6px;
+                                spacing: 10px;
+                                Text {
+                                    text: root.source-progress;
+                                    font-size: 12px;
+                                    color: Theme.text-2;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if root.retry-sources: Text {
+                                    text: "Повторить поиск";
+                                    font-size: 12px;
+                                    color: Theme.accent-ink;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.source-changed(); } }
+                                }
+                            }
+                            if root.independent && root.search-source == 2 && !root.music-available: Text {
+                                x: Layout.page-x;
+                                width: parent.width - 2*Layout.page-x;
+                                text: "Для прослушивания YouTube Music нужны yt-dlp и FFmpeg. После установки перезапустите Tonearm.";
+                                color: Theme.accent-ink;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            if root.search-start: ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    alignment: start;
+                                    padding-left: Layout.page-x;
+                                    padding-right: Layout.page-x;
+                                    padding-top: 16px;
+                                    padding-bottom: 32px;
+                                    spacing: 26px;
+                                    if root.recent-queries.length > 0: VerticalLayout {
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            height: 36px;
+                                            Heading { text: "Недавние запросы"; vertical-alignment: center; horizontal-stretch: 1; }
+                                            Button { kind: ButtonKind.ghost; text: "Очистить"; clicked => { root.forget-query(-1); } }
+                                        }
+                                        for query[i] in root.recent-queries: Rectangle {
+                                            height: 44px;
+                                            border-radius: 12px;
+                                            background: recent-hit.has-hover ? Theme.selected : Theme.hover;
+                                            recent-hit := TouchArea { mouse-cursor: pointer; clicked => { root.revisit-query(query); } }
+                                            HorizontalLayout {
+                                                padding-left: 14px;
+                                                padding-right: 6px;
+                                                spacing: 12px;
+                                                VerticalLayout { alignment: center; Icon { name: "clock"; size: 18px; } }
+                                                Text { text: query; font-size: 15px; color: Theme.text-1; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                                IconButton { y: 4px; tooltip: "Убрать запрос"; icon: "close"; icon-size: 16px; clicked => { root.forget-query(i); } }
+                                            }
+                                        }
+                                    }
+                                    if root.search-source == 1 && root.file-count == 0: ImportPanel {
+                                        count: root.file-count;
+                                        extra-formats: root.extra-formats;
+                                        scanning: root.scanning;
+                                        skipped: root.skipped;
+                                        folder => { root.pick-music(true); }
+                                        files => { root.pick-music(false); }
+                                        refresh => { root.rescan(); }
+                                        manual => { root.page = Page.library; root.path-open = true; }
+                                    }
+                                    if root.recent-tiles.length > 0: VerticalLayout {
+                                        spacing: 14px;
+                                        Heading { text: "Недавно слушали"; }
+                                        TileGrid {
+                                            tiles: root.recent-tiles;
+                                            limit: self.cols;
+                                            open(k, u) => { root.open(k, u); }
+                                            play(k, u) => { root.play-collection(k, u); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 14px;
+                                        Heading { text: "Быстрый доступ"; }
+                                        Shortcuts {
+                                            liked-count: root.liked-count;
+                                            entries: root.playlists;
+                                            active-uri: root.context-uri;
+                                            rows: 1;
+                                            open(k, u) => { if k == 0 { root.open-liked(); } else { root.open(k, u); } }
+                                            play(k, u) => { root.play-collection(k, u); }
+                                        }
+                                    }
+                                    if root.search-source != 1 && root.home-tiles.length > 0: VerticalLayout {
+                                        spacing: 14px;
+                                        Heading { text: root.navidrome ? "Альбомы на сервере" : "Чарты Audius"; }
+                                        TileGrid {
+                                            tiles: root.home-tiles;
+                                            min-cell: 168px;
+                                            limit: 8;
+                                            open(k, u) => { root.open(k, u); }
+                                            play(k, u) => { root.play-collection(k, u); }
+                                        }
+                                    }
+                                }
+                            }
+                            if !root.search-start && (root.search-status != "" || root.empty-tab): VerticalLayout {
+                                padding-left: Layout.page-x;
+                                padding-right: Layout.page-x;
                                 vertical-stretch: 1;
                                 alignment: center;
                                 spacing: 12px;
                                 Icon { name: root.search-status-error ? "close" : "search"; size: 40px; ink: Theme.text-3; }
                                 Text {
-                                    text: root.search-status;
+                                    text: root.empty-tab ? "В этой категории ничего не найдено" : root.search-status;
                                     font-size: 15px;
                                     horizontal-alignment: center;
                                     color: root.search-status-error ? Theme.danger : Theme.text-2;
                                     wrap: word-wrap;
                                 }
+                                if root.independent: HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 12px;
+                                    if !root.navidrome && (root.search-status-error || (root.search-query != "" && root.search-hint == "")): Button {
+                                        text: root.search-source == 0 ? "Искать в YouTube Music" : "Искать на Audius";
+                                        icon: "search";
+                                        clicked => { root.choose-source(root.search-source == 0 ? 2 : 0); }
+                                    }
+                                    if root.search-status-error: Button { text: "Повторить"; icon: "refresh"; clicked => { root.search-accepted(root.search-query); } }
+                                    if !root.search-status-error && root.search-source == 1 && root.file-count == 0: Button { text: "Добавить музыку"; icon: "plus"; clicked => { root.add-music(); } }
+                                }
                             }
 
-                            if root.search-tab == 0 && root.search-status == "": ScrollView {
+                            if !root.search-start && root.search-tab == 0 && root.search-status == "": ScrollView {
                                 vertical-stretch: 1;
                                 VerticalLayout {
                                     alignment: start;
                                     padding-bottom: 32px;
-                                    spacing: 28px;
+                                    spacing: root.independent ? 16px : 28px;
+                                    if root.independent && root.search-has-best: HorizontalLayout {
+                                        padding-left: Layout.page-x;
+                                        padding-right: Layout.page-x;
+                                        padding-top: 10px;
+                                        Rectangle {
+                                            height: 110px;
+                                            border-radius: Theme.glass ? 22px : 12px;
+                                            border-width: Theme.glass ? 1px : 0px;
+                                            border-color: Theme.bevel;
+                                            background: best-entry.has-hover ? (Theme.glass ? Theme.selected : Theme.surface-2) : Theme.card;
+                                            animate background { duration: Theme.fast; }
+                                            best-entry := TouchArea { mouse-cursor: pointer; clicked => { root.open(root.search-best.kind, root.search-best.uri); } }
+                                            HorizontalLayout {
+                                                padding: 16px;
+                                                spacing: 16px;
+                                                Cover {
+                                                    width: 78px;
+                                                    height: 78px;
+                                                    round: root.search-best.kind == 3;
+                                                    placeholder-icon: root.search-best.kind == 3 ? "user" : "music";
+                                                    source: root.search-best.image;
+                                                    loaded: root.search-best.has-image;
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 1;
+                                                    spacing: 5px;
+                                                    Text { text: root.search-best.title; font-family: Fonts.display; font-size: 25px; font-weight: 700; color: Theme.text-1; overflow: elide; }
+                                                    Caption { font-size: 14px; text: (root.search-best.kind == 3 ? "Исполнитель" : root.search-best.kind == 2 ? "Альбом" : "Плейлист") + "  ·  " + root.best-provider; }
+                                                }
+                                                if !root.navidrome: VerticalLayout {
+                                                    width: 144px;
+                                                    alignment: center;
+                                                    Button {
+                                                        text: root.search-pinned ? "Сохранено" : "Сохранить";
+                                                        icon: root.search-pinned ? "check" : "plus";
+                                                        clicked => { root.pin(root.search-best.uri); }
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    PlayButton {
+                                                        size: 48px;
+                                                        playing: root.context-uri == root.search-best.uri && root.play-view == PlayView.playing;
+                                                        clicked => {
+                                                            if root.context-uri == root.search-best.uri && root.play-view != PlayView.stopped { root.toggle-play(); }
+                                                            else { root.play-collection(root.search-best.kind,root.search-best.uri); }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     HorizontalLayout {
                                         padding-left: Layout.page-x;
                                         padding-right: Layout.page-x;
-                                        padding-top: 12px;
+                                        padding-top: root.independent ? 2px : 12px;
                                         spacing: 24px;
-                                        if root.search-has-best: VerticalLayout {
-                                            width: 380px;
+                                        if !root.independent && root.search-has-best && root.search-tracks.length > 0: VerticalLayout {
+                                            width: min(380px, root.width * 0.3);
                                             spacing: 12px;
                                             Heading { text: "Лучший результат"; }
                                             Rectangle {
@@ -1820,32 +2463,47 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        VerticalLayout {
+                                        if root.search-tracks.length > 0: VerticalLayout {
+                                            alignment: start;
                                             horizontal-stretch: 1;
                                             spacing: 12px;
-                                            Heading { text: "Треки"; }
+                                            HorizontalLayout {
+                                                Heading { text: "Треки"; horizontal-stretch: 1; }
+                                                if root.search-tracks.length > (root.independent ? 6 : 4): Text {
+                                                    text: "Все треки";
+                                                    font-size: 13px;
+                                                    vertical-alignment: center;
+                                                    color: Theme.accent-ink;
+                                                    TouchArea { mouse-cursor: pointer; clicked => { root.search-tab = 1; root.search-tab-changed(1); } }
+                                                }
+                                            }
                                             VerticalLayout {
-                                                for t[i] in root.search-tracks: TrackRow {
-                                                    visible: i < 4;
-                                                    height: i < 4 ? Layout.row-height + 4px : 0px;
+                                                alignment: start;
+                                                for i in min(root.search-tracks.length, root.independent ? 6 : 4): TrackRow {
+                                                    property <TrackData> song: root.search-tracks[i];
+                                                    property <string> wanted: self.has-image ? "" : self.song.artwork;
+                                                    init => { if self.wanted != "" { root.search-thumbnail(i, self.wanted); } }
+                                                    changed wanted => { if self.wanted != "" { root.search-thumbnail(i, self.wanted); } }
+                                                    height: root.independent ? 62px : Layout.row-height + 4px;
                                                     show-image: true;
-                                                    show-album: false;
-                                                    code: t.code; title: t.title; artist: t.artist; album: t.album;
-                                                    duration: t.duration; state: t.state;
-                                                    image: t.image; has-image: t.has-image;
+                                                    actions: true;
+                                                    single-click: root.independent;
+                                                    liked: self.song.liked;
+                                                    artist-uri: root.independent ? self.song.artist-uri : "";
+                                                    album-uri: root.independent ? self.song.album-uri : "";
+                                                    open(k, u) => { root.open(k, u); }
+                                                    favorite => { root.row-action(1, i, 3); }
+                                                    show-album: root.independent && root.width >= 1060px;
+                                                    provider: self.song.provider;
+                                                    code: self.song.code; title: self.song.title; artist: self.song.artist; album: self.song.album;
+                                                    duration: self.song.duration; state: self.song.state;
+                                                    image: self.song.image; has-image: self.song.has-image;
                                                     playing-now: root.playing-now;
                                                     play => { root.search-play(i); }
                                                     context-menu(p) => { root.show-row-menu(1, i, self.absolute-position.x + p.x, self.absolute-position.y + p.y); }
                                                 }
                                             }
                                         }
-                                    }
-                                    if root.search-artists.length > 0: VerticalLayout {
-                                        padding-left: Layout.page-x;
-                                        padding-right: Layout.page-x;
-                                        spacing: 14px;
-                                        Heading { text: "Исполнители"; }
-                                        TileGrid { tiles: root.search-artists; limit: self.cols; open(k, u) => { root.open(k, u); } }
                                     }
                                     if root.search-albums.length > 0: VerticalLayout {
                                         padding-left: Layout.page-x;
@@ -1854,9 +2512,22 @@ export component AppWindow inherits Window {
                                         Heading { text: "Альбомы"; }
                                         TileGrid {
                                             tiles: root.search-albums;
+                                            request-art(uri, url) => { root.search-art(uri, url); }
                                             limit: self.cols;
                                             open(k, u) => { root.open(k, u); }
                                             play(k, u) => { root.play-collection(k, u); }
+                                        }
+                                    }
+                                    if root.search-artists.length > 0 && !(root.independent && root.search-has-best && root.search-best.kind == 3 && root.search-artists.length == 1): VerticalLayout {
+                                        padding-left: Layout.page-x;
+                                        padding-right: Layout.page-x;
+                                        spacing: 14px;
+                                        Heading { text: "Исполнители"; }
+                                        TileGrid {
+                                            tiles: root.search-artists;
+                                            request-art(uri, url) => { root.search-art(uri, url); }
+                                            limit: self.cols;
+                                            open(k, u) => { root.open(k, u); }
                                         }
                                     }
                                     if root.search-playlists.length > 0: VerticalLayout {
@@ -1866,6 +2537,7 @@ export component AppWindow inherits Window {
                                         Heading { text: "Плейлисты"; }
                                         TileGrid {
                                             tiles: root.search-playlists;
+                                            request-art(uri, url) => { root.search-art(uri, url); }
                                             limit: self.cols;
                                             open(k, u) => { root.open(k, u); }
                                             play(k, u) => { root.play-collection(k, u); }
@@ -1874,9 +2546,23 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if root.search-tab == 1 && root.search-status == "": ListView {
+                            if !root.search-start && root.search-tab == 1 && root.search-status == "" && !root.empty-tab: ListView {
                                 vertical-stretch: 1;
                                 for t[i] in root.search-tracks: TrackRow {
+                                    property <string> wanted: self.has-image ? "" : t.artwork;
+                                    init => { if self.wanted != "" { root.search-thumbnail(i, self.wanted); } }
+                                    changed wanted => { if self.wanted != "" { root.search-thumbnail(i, self.wanted); } }
+                                    provider: t.provider;
+                                    show-album: root.width >= 1060px;
+                                    height: root.independent ? 62px : Layout.row-height;
+                                    inset: Layout.page-x - 12px;
+                                    actions: true;
+                                    single-click: root.independent;
+                                    liked: t.liked;
+                                    artist-uri: root.independent ? t.artist-uri : "";
+                                    album-uri: root.independent ? t.album-uri : "";
+                                    open(k, u) => { root.open(k, u); }
+                                    favorite => { root.row-action(1, i, 3); }
                                     show-image: true;
                                     code: t.code; title: t.title; artist: t.artist; album: t.album;
                                     duration: t.duration; state: t.state;
@@ -1886,7 +2572,7 @@ export component AppWindow inherits Window {
                                     context-menu(p) => { root.show-row-menu(1, i, self.absolute-position.x + p.x, self.absolute-position.y + p.y); }
                                 }
                             }
-                            if root.search-tab >= 2 && root.search-status == "": ScrollView {
+                            if !root.search-start && root.search-tab >= 2 && root.search-status == "" && !root.empty-tab: ScrollView {
                                 vertical-stretch: 1;
                                 VerticalLayout {
                                     alignment: start;
@@ -1895,12 +2581,13 @@ export component AppWindow inherits Window {
                                     padding-top: 12px;
                                     TileGrid {
                                         tiles: root.search-tab == 2 ? root.search-albums : root.search-tab == 3 ? root.search-artists : root.search-playlists;
+                                        request-art(uri, url) => { root.search-art(uri, url); }
                                         open(k, u) => { root.open(k, u); }
                                         play(k, u) => { root.play-collection(k, u); }
                                     }
                                 }
                             }
-                            if root.search-tab > 0 && root.search-more && root.search-status == "": HorizontalLayout {
+                            if !root.search-start && root.search-tab > 0 && root.search-more && root.search-status == "": HorizontalLayout {
                                 padding: 16px;
                                 padding-left: Layout.page-x;
                                 alignment: start;
@@ -1913,6 +2600,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.page == Page.library: PageIn {
+                        visible: !root.listening && !root.lyrics-open;
                         ScrollView {
                             VerticalLayout {
                                 alignment: start;
@@ -1922,10 +2610,95 @@ export component AppWindow inherits Window {
                                 padding-bottom: 32px;
                                 spacing: 20px;
                                 HorizontalLayout {
+                                    spacing: 10px;
                                     Text { text: "Медиатека"; font-family: Fonts.display; font-weight: 700; font-size: 34px; color: Theme.text-1; horizontal-stretch: 1; }
-                                    Caption { text: (root.playlists.length + 1) + " плейлистов"; vertical-alignment: center; font-size: 13px; }
+                                    Button {
+                                        width: self.min-width; text: root.import-busy ? "Импорт…" : "Импорт"; icon: "import";
+                                        clicked => { root.show-import(); }
+                                    }
+                                    if root.independent && !root.navidrome && root.has-collection: Button {
+                                        width: self.min-width;
+                                        text: root.show-sources ? "Свернуть" : root.scanning ? "Читаем файлы…" : "Файлы и папки";
+                                        icon: root.show-sources ? "up" : "folder";
+                                        clicked => {
+                                            root.sources-open = !root.show-sources;
+                                            root.path-open = false;
+                                            keys.focus();
+                                        }
+                                    }
+                                    if !root.independent || root.navidrome || root.has-collection: Button {
+                                        width: self.min-width;
+                                        text: "Новый плейлист";
+                                        kind: ButtonKind.primary;
+                                        icon: "plus";
+                                        clicked => { root.mix-dialog = 1; }
+                                    }
+
                                 }
-                                Rectangle {
+                                if root.show-sources: ImportPanel {
+                                    count: root.file-count;
+                                    extra-formats: root.extra-formats;
+                                    scanning: root.scanning;
+                                    skipped: root.skipped;
+                                    folder => { root.pick-music(true); }
+                                    files => { root.pick-music(false); }
+                                    refresh => { root.rescan(); }
+                                    manual => { root.path-open = !root.path-open; }
+                                }
+                                if root.path-open: HorizontalLayout {
+                                    spacing: 12px;
+                                    path-field := SearchField {
+                                        placeholder: "Полный путь к папке или файлу";
+                                        init => { self.focus-input(); }
+                                        accepted(t) => { root.add-path(t); self.text = ""; }
+                                        escape => { root.path-open = false; }
+                                        leave => { keys.focus(); }
+                                    }
+                                    Button { text: "Добавить"; kind: ButtonKind.primary; clicked => { root.add-path(path-field.text); path-field.text = ""; } }
+                                }
+                                if root.show-sources && root.music-paths.length > 0: VerticalLayout {
+                                    spacing: 4px;
+                                    Caption { text: "Источники · при удалении из списка файлы остаются на диске"; }
+                                    ListView {
+                                        height: min(root.music-paths.length, 4) * 40px;
+                                        for path in root.music-paths: HorizontalLayout {
+                                            height: 40px;
+                                            spacing: 10px;
+                                            VerticalLayout { alignment: center; Icon { name: "folder"; size: 16px; } }
+                                            Text { text: path; color: Theme.text-2; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                            IconButton { y: 2px; icon: "close"; icon-size: 16px; tooltip: "Убрать из медиатеки"; clicked => { root.forget-path(path); } }
+                                        }
+                                    }
+                                }
+                                if root.independent && !root.navidrome && (!root.has-collection || root.show-sources): HorizontalLayout {
+                                    Heading { text: "Моя коллекция"; vertical-alignment: center; horizontal-stretch: 1; }
+                                    if !root.has-collection: Button { width: self.min-width; text: "Создать плейлист"; icon: "plus"; clicked => { root.mix-dialog = 1; } }
+                                }
+                                if root.has-collection: HorizontalLayout {
+                                    spacing: 8px;
+                                    Segmented {
+                                        items: ["Плейлисты", "Альбомы", "Исполнители", "Сохранённое"];
+                                        current <=> root.library-tab;
+                                        changed(i) => { root.browse-files(0); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if root.library-tab > 0 && root.library-pages > 1: HorizontalLayout {
+                                        spacing: 8px;
+                                        IconButton { icon: "back"; enabled: root.library-page > 0; clicked => { root.browse-files(root.library-page - 1); } }
+                                        Caption { text: (root.library-page + 1) + " / " + root.library-pages; vertical-alignment: center; }
+                                        IconButton { icon: "forward"; enabled: root.library-page + 1 < root.library-pages; clicked => { root.browse-files(root.library-page + 1); } }
+                                    }
+                                }
+                                if root.library-tab > 0 && root.library-tiles.length == 0: Caption {
+                                    text: root.library-tab == 3 ? "Сохраняйте исполнителей и альбомы из поиска, чтобы быстро вернуться к ним." : "Добавьте музыку с компьютера, чтобы заполнить этот раздел.";
+                                    wrap: word-wrap;
+                                }
+                                if root.library-tab > 0: TileGrid {
+                                    tiles: root.library-tiles;
+                                    open(k, u) => { root.open(k, u); }
+                                    play(k, u) => { root.play-collection(k, u); }
+                                }
+                                if root.library-tab == 0: Rectangle {
                                     property <int> cols: max(2, floor((self.width + 16px) / 196px));
                                     property <length> cell: (self.width - (cols - 1) * 16px) / cols;
                                     property <length> cell-h: cell + 52px;
@@ -1963,11 +2736,13 @@ export component AppWindow inherits Window {
                     }
 
                     if root.page == Page.collection: PageIn {
+                        visible: !root.listening && !root.lyrics-open;
                         coll := VerticalLayout {
                             // header: collapses while the list scrolls
-                            property <bool> compact: root.coll-compact;
+                            property <bool> compact: root.artist-cards ? root.artist-compact : root.coll-compact;
+                            property <bool> narrow: self.width < 810px;
                             Rectangle {
-                                height: coll.compact ? 96px : 252px;
+                                height: coll.compact ? 96px : root.artist-page ? clamp(root.height * 0.235, 146px, 216px) : 252px;
                                 animate height { duration: Theme.normal; easing: ease-out; }
                                 HorizontalLayout {
                                     padding-left: Layout.page-x;
@@ -2000,10 +2775,10 @@ export component AppWindow inherits Window {
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1;
-                                        alignment: end;
-                                        spacing: 8px;
-                                        Text {
-                                            text: root.page-smart ? "Умный плейлист" : root.page-kind == 0 ? "Плейлист" : root.page-kind == 2 ? "Альбом" : root.page-kind == 3 ? "Исполнитель" : "Плейлист";
+                                        alignment: root.artist-page ? center : end;
+                                        spacing: coll.compact ? 4px : 8px;
+                                        if !coll.compact: Text {
+                                            text: root.page-smart ? "Умный плейлист" : root.active-uri == "local:all" ? "Локальная медиатека" : root.page-kind == 0 ? "Коллекция" : root.page-kind == 2 ? "Альбом" : root.page-kind == 3 ? "Исполнитель" : "Плейлист";
                                             font-size: 12px;
                                             font-weight: 600;
                                             color: Theme.text-1;
@@ -2012,7 +2787,7 @@ export component AppWindow inherits Window {
                                             text: root.page-title != "" ? root.page-title : " ";
                                             font-family: Fonts.display;
                                             font-weight: 700;
-                                            font-size: coll.compact ? 26px : clamp((root.width - Layout.sidebar-width - (root.queue-open ? Layout.queue-width : 0px) - 300px) / 11, 30px, 64px);
+                                            font-size: coll.compact ? 26px : root.artist-page ? min(clamp(coll.width / 15, 34px, 70px), root.height * 0.085) : clamp((root.width - Layout.sidebar-width - (root.queue-open ? Layout.queue-width : 0px) - 300px) / 11, 30px, 64px);
                                             animate font-size { duration: Theme.normal; }
                                             color: Theme.text-1;
                                             overflow: elide;
@@ -2022,9 +2797,10 @@ export component AppWindow inherits Window {
                                             alignment: start;
                                             if root.page-byline != "": Text {
                                                 text: root.page-byline;
+                                                overflow: elide;
                                                 font-size: 14px;
                                                 font-weight: 600;
-                                                color: root.page-kind == 2 && byline-touch.has-hover ? Theme.accent : Theme.text-1;
+                                                color: root.page-kind == 2 && byline-touch.has-hover ? Theme.accent-ink : Theme.text-1;
                                                 byline-touch := TouchArea { enabled: root.page-kind == 2; mouse-cursor: pointer; clicked => { root.open-byline(); } }
                                             }
                                             Text {
@@ -2055,12 +2831,38 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 IconButton { y: (parent.height - self.height) / 2; width: 44px; height: 44px; icon: "shuffle"; icon-size: 24px; clicked => { root.play-shuffled(); } }
+                                if !root.navidrome && root.artist-page && !coll.narrow && root.page-title != "": Button {
+                                    y: (parent.height - self.height)/2;
+                                    width: self.min-width;
+                                    text: root.page-pinned ? "Сохранён" : "Сохранить";
+                                    icon: root.page-pinned ? "check" : "plus";
+                                    clicked => { root.pin(root.active-uri); }
+                                }
+                                if root.independent && !root.navidrome && (root.page-kind == 2 || (root.page-kind == 3 && coll.narrow) || root.active-uri.starts-with("music:playlist:") || root.active-uri.starts-with("audius:playlist:")) && root.page-title != "": IconButton {
+                                    y: (parent.height - self.height)/2;
+                                    icon: root.page-pinned ? "check" : "plus";
+                                    active: root.page-pinned;
+                                    clicked => { root.pin(root.active-uri); }
+                                }
+                                if root.own-list: IconButton {
+                                    y: (parent.height - self.height)/2;
+                                    icon: "dots";
+                                    clicked => { edit-menu.show(); }
+                                    edit-menu := PopupWindow {
+                                        y: parent.height;
+                                        width: 210px;
+                                        MenuPanel {
+                                            MenuItem { text: "Переименовать"; icon: "library"; clicked => { root.mix-dialog = 3; } }
+                                            MenuItem { text: "Удалить плейлист"; icon: "close"; clicked => { root.mix-dialog = 4; } }
+                                        }
+                                    }
+                                }
                                 if root.page-smart: Button { y: (parent.height - self.height) / 2; width: self.min-width; text: "Правила"; icon: "settings"; clicked => { root.smart-edit(); } }
-                                if root.page-loading: Rectangle {
+                                if root.page-loading && !root.artist-page: Rectangle {
                                     width: 90px;
                                     Text { text: "Загружаем…"; font-size: 13px; color: Theme.text-3; }
                                 }
-                                if root.page-error != "": Text {
+                                if root.page-error != "" && !root.independent: Text {
                                     text: root.page-error;
                                     min-width: min(self.preferred-width, 280px);
                                     font-size: 13px;
@@ -2069,16 +2871,25 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                                 Rectangle { horizontal-stretch: 1; }
-                                if root.page-kind != 3: SearchField {
-                                    width: 240px;
+                                if root.artist-cards && root.artist-groups.length > 0: SearchField {
+                                    width: coll.narrow ? 210px : 268px;
+                                    y: (parent.height - self.height) / 2;
+                                    text <=> root.artist-filter;
+                                    placeholder: root.artist-tab == 1 ? "Найти релиз" : "Найти плейлист";
+                                    edited(t) => { root.artist-scroll = 0px; root.artist-filter-edited(t); }
+                                    escape => { root.artist-filter = ""; root.artist-filter-edited(""); }
+                                    leave => { keys.focus(); }
+                                }
+                                if root.track-list: SearchField {
+                                    width: root.artist-page ? clamp(coll.width * 0.23, 140px, 240px) : 240px;
                                     y: (parent.height - self.height) / 2;
                                     text <=> root.page-filter;
-                                    placeholder: "Фильтр";
+                                    placeholder: root.artist-page && !coll.narrow ? "Найти трек" : "Фильтр";
                                     edited(t) => { root.page-filter-edited(t); }
                                     escape => { root.page-filter = ""; root.page-filter-edited(""); }
                                     leave => { keys.focus(); }
                                 }
-                                if root.page-kind != 3: Rectangle {
+                                if root.track-list: Rectangle {
                                     width: sort-row.preferred-width + 24px;
                                     height: 40px;
                                     y: (parent.height - self.height) / 2;
@@ -2105,24 +2916,109 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.page-kind != 3: HorizontalLayout {
+                            if root.artist-page: HorizontalLayout {
+                                height: 56px;
+                                padding-left: Layout.page-x;
+                                padding-right: Layout.page-x;
+                                padding-top: 6px;
+                                spacing: 8px;
+                                Chip {
+                                    active: root.artist-tab == 0;
+                                    text: "Все треки" + (root.page-tracks-label != "" && root.page-filter == "" ? "  " + root.page-tracks.length : "");
+                                    clicked => { root.artist-section(0); }
+                                }
+                                Chip {
+                                    active: root.artist-tab == 1;
+                                    text: (coll.narrow ? "Релизы" : "Альбомы и синглы") + (root.page-tiles.length > 0 ? "  " + root.page-tiles.length : "");
+                                    clicked => { root.artist-section(1); }
+                                }
+                                Chip {
+                                    active: root.artist-tab == 2;
+                                    text: "Плейлисты" + (root.artist-lists.length > 0 ? "  " + root.artist-lists.length : "");
+                                    clicked => { root.artist-section(2); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                if root.page-loading: Text {
+                                    height: 32px;
+                                    text: coll.narrow ? "Загрузка…" : "Загружаем музыку…";
+                                    font-size: 13px;
+                                    color: Theme.text-2;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.independent && root.page-error != "" && (root.page-tracks.length > 0 || root.artist-cards || root.page-tiles.length > 0 || root.artist-lists.length > 0): HorizontalLayout {
+                                height: 46px;
+                                padding-left: Layout.page-x;
+                                padding-right: Layout.page-x;
+                                spacing: 12px;
+                                alignment: start;
+                                Text { text: root.page-error; vertical-alignment: center; color: Theme.text-2; overflow: elide; }
+                                Button { y: (parent.height - self.height) / 2; width: self.min-width; text: "Повторить"; icon: "refresh"; clicked => { root.open(root.page-kind, root.active-uri); } }
+                            }
+                            if root.artist-cards && root.artist-items.length > 0: ArtistGrid {
+                                vertical-stretch: 1;
+                                short: root.height < 705px;
+                                tiles: root.artist-items;
+                                scroll <=> root.artist-scroll;
+                                request-art(uri, url) => { root.search-art(uri, url); }
+                                open(k, u) => { root.open(k, u); }
+                                play(k, u) => { root.play-collection(k, u); }
+                            }
+                            if root.artist-cards && root.artist-items.length == 0: VerticalLayout {
+                                vertical-stretch: 1;
+                                alignment: start;
+                                padding-top: 36px;
+                                padding-left: Layout.page-x;
+                                padding-right: Layout.page-x;
+                                spacing: 12px;
+                                if !root.page-loading && root.page-error == "": Text {
+                                    text: root.artist-filter != "" ? "Ничего не нашлось по «" + root.artist-filter + "»" : root.artist-tab == 1 ? "Нет доступных альбомов и синглов" : root.active-uri.starts-with("local:") ? "Здесь появятся твои плейлисты с треками этого артиста" : "Здесь появятся подборки сервиса и твои плейлисты с треками артиста";
+                                    color: Theme.text-2;
+                                    font-size: 15px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if root.track-list: HorizontalLayout {
                                 height: 36px;
                                 padding-left: Layout.page-x;
                                 padding-right: Layout.page-x + 4px;
                                 spacing: 14px;
-                                Text { width: 28px; text: "#"; font-size: 12px; color: Theme.text-3; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { horizontal-stretch: 3; text: "Название"; font-size: 12px; color: Theme.text-3; vertical-alignment: center; }
-                                Text { horizontal-stretch: 2; text: "Альбом"; font-size: 12px; color: Theme.text-3; vertical-alignment: center; }
-                                VerticalLayout { alignment: center; min-width: 48px; Icon { name: "clock"; size: 14px; ink: Theme.text-3; x: parent.width - self.width; } }
+                                Text {
+                                    width: root.independent && root.page-kind != 2 ? 46px : 28px;
+                                    text: root.independent && root.page-kind != 2 ? "" : "#";
+                                    font-size: 12px; color: Theme.text-3;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                                Text { horizontal-stretch: 3; min-width: 0px; preferred-width: 0px; text: "Название"; font-size: 12px; color: Theme.text-3; vertical-alignment: center; }
+                                if root.page-kind != 2 && (!root.independent || root.width >= 1060px): Text {
+                                    horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; text: "Альбом"; font-size: 12px; color: Theme.text-3; vertical-alignment: center;
+                                }
+                                if root.independent: Rectangle { width: 36px; }
+                                VerticalLayout { alignment: center; width: 42px; Icon { name: "clock"; size: 14px; ink: Theme.text-3; x: parent.width - self.width; } }
+                                if root.independent: Rectangle { width: 36px; }
                             }
-                            if root.page-kind != 3: Rectangle { height: 1px; background: Theme.line; x: Layout.page-x; width: parent.width - 2 * Layout.page-x; }
-                            if root.page-kind != 3 && root.page-filter != "" && root.page-shown == 0 && !root.page-loading: Text {
+                            if root.track-list: Rectangle { height: 1px; background: Theme.line; x: Layout.page-x; width: parent.width - 2 * Layout.page-x; }
+                            if root.track-list && root.page-filter != "" && root.page-shown == 0 && !root.page-loading: Text {
                                 height: 80px;
                                 text: "Ничего не нашлось по «" + root.page-filter + "»";
                                 font-size: 14px;
                                 color: Theme.text-3;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                            }
+                            if root.track-list && !root.page-smart && !root.page-loading && root.page-tracks.length == 0 && root.page-filter == "" && (root.page-error == "" || (root.page-tiles.length == 0 && root.artist-lists.length == 0)): VerticalLayout {
+                                spacing: 12px;
+                                padding-top: 24px;
+                                Text {
+                                    text: root.page-error != "" ? root.page-error : root.active-uri == "local:all" ? (root.scanning ? "Читаем файлы…" : "Здесь появится музыка с компьютера") : root.own-list ? "Нажмите правой кнопкой на трек и выберите «В плейлист…»" : root.page-kind == 0 ? "Нажмите на сердце в плеере, чтобы сохранить трек" : "Нет доступных треков";
+                                    color: Theme.text-2; font-size: 14px; horizontal-alignment: center; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    if root.page-error != "": Button { text: "Повторить"; icon: "refresh"; clicked => { root.open(root.page-kind,root.active-uri); } }
+                                    if root.active-uri == "local:all" && !root.scanning: Button { text: "Добавить музыку"; icon: "plus"; clicked => { root.add-music(); } }
+                                }
                             }
                             if root.page-smart && !root.page-loading && root.page-tracks.length == 0 && root.page-empty-hint != "": Text {
                                 height: 120px;
@@ -2135,16 +3031,29 @@ export component AppWindow inherits Window {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
-                            if root.page-kind != 3: ListView {
+                            if root.track-list: ListView {
                                 vertical-stretch: 1;
                                 content-y <=> root.coll-scroll;
                                 for t[i] in root.page-tracks: TrackRow {
                                     inset: Layout.page-x - 12px;
+                                    height: root.independent && root.page-kind != 2 ? 62px : Layout.row-height;
+                                    actions: true;
+                                    single-click: root.independent;
+                                    liked: t.liked;
+                                    artist-uri: root.independent && root.active-uri != t.artist-uri ? t.artist-uri : "";
+                                    album-uri: root.independent && root.active-uri != t.album-uri ? t.album-uri : "";
+                                    open(k, u) => { root.open(k, u); }
+                                    favorite => { root.row-action(0, i, 3); }
+                                    show-image: root.independent && root.page-kind != 2;
+                                    image: t.image; has-image: t.has-image;
+                                    property <string> artwork: t.artwork;
+                                    init => { if self.show-image && self.artwork != "" && !self.has-image { root.thumbnail(i,self.artwork); } }
+                                    changed artwork => { if self.show-image && self.artwork != "" && !self.has-image { root.thumbnail(i,self.artwork); } }
                                     code: t.code;
                                     title: t.title;
                                     artist: t.artist;
                                     album: t.album;
-                                    show-album: root.page-kind != 2;
+                                    show-album: root.page-kind != 2 && (!root.independent || root.width >= 1060px);
                                     duration: t.duration;
                                     state: t.state;
                                     playing-now: root.playing-now;
@@ -2152,7 +3061,7 @@ export component AppWindow inherits Window {
                                     context-menu(p) => { root.show-row-menu(0, i, self.absolute-position.x + p.x, self.absolute-position.y + p.y); }
                                 }
                             }
-                            if root.page-kind == 3: ScrollView {
+                            if root.page-kind == 3 && !root.independent: ScrollView {
                                 vertical-stretch: 1;
                                 content-y <=> root.coll-scroll;
                                 VerticalLayout {
@@ -2191,6 +3100,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.page == Page.stats: PageIn {
+                        visible: !root.listening && !root.lyrics-open;
                         ScrollView {
                             VerticalLayout {
                                 alignment: start;
@@ -2321,6 +3231,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.page == Page.wrapped: PageIn {
+                        visible: !root.listening && !root.lyrics-open;
                         WrappedPage {
                             info: root.wrapped;
                             years: root.wrapped-years;
@@ -2338,6 +3249,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.page == Page.settings: PageIn {
+                        visible: !root.listening && !root.lyrics-open;
                         ScrollView {
                             HorizontalLayout {
                                 alignment: center;
@@ -2353,21 +3265,37 @@ export component AppWindow inherits Window {
                                     HorizontalLayout {
                                         padding-bottom: 20px;
                                         Text { text: "Настройки"; font-family: Fonts.display; font-weight: 700; font-size: 34px; color: Theme.text-1; horizontal-stretch: 1; }
-                                        Caption { text: "Сохраняются сразу"; vertical-alignment: center; font-size: 13px; }
+                                        Button {
+                                            width: self.min-width;
+                                            text: "Режим · " + (root.navidrome ? "Navidrome" : root.independent ? "Без аккаунта" : "Spotify");
+                                            icon: "down";
+                                            clicked => { root.show-modes(); }
+                                        }
+                                    }
+                                    SettingsGroup {
+                                        title: "Оформление";
+                                        StylePicker {
+                                            changed(glass) => { root.select-style(glass); }
+                                            contrast(on) => {
+                                                root.reduce-transparency = on;
+                                                root.settings-changed();
+                                                if root.mini-open { root.mini-sync(); }
+                                            }
+                                        }
                                     }
                                     SettingsGroup {
                                         title: "Звук";
-                                        SettingRow {
+                                        if !root.independent: SettingRow {
                                             title: "Качество потока";
                                             hint: "Ogg Vorbis, кбит/с";
                                             Segmented { items: ["96", "160", "320"]; current <=> root.set-bitrate; changed => { root.settings-changed(); } }
                                         }
-                                        SettingRow {
+                                        if !root.independent: SettingRow {
                                             title: "Нормализация громкости";
                                             hint: "Выравнивает громкость разных треков";
                                             VerticalLayout { alignment: center; Toggle { on <=> root.set-normalisation; changed => { root.settings-changed(); } } }
                                         }
-                                        SettingRow {
+                                        if !root.independent: SettingRow {
                                             title: "Без пауз между треками";
                                             hint: "Следующий трек грузится заранее";
                                             VerticalLayout { alignment: center; Toggle { on <=> root.set-gapless; changed => { root.settings-changed(); } } }
@@ -2418,7 +3346,7 @@ export component AppWindow inherits Window {
                                         title: "Эффекты";
                                         SettingRow {
                                             title: "Эквалайзер";
-                                            hint: root.effects-status != "" ? root.effects-status
+                                            hint: root.independent ? "10 полос · применяется при воспроизведении" : root.effects-status != "" ? root.effects-status
                                                 : root.set-engine == 0 ? "Работает только с Soloist"
                                                 : "10 полос через PipeWire. При первом включении Soloist перезапустится";
                                             last: root.set-eq == 0;
@@ -2473,18 +3401,18 @@ export component AppWindow inherits Window {
                                         }
                                         SettingRow {
                                             title: "Плавный переход";
-                                            hint: "Конец трека затихает, следующий нарастает. Наложить два трека Soloist не даёт";
+                                            hint: "Звук затихает в конце и нарастает в начале трека";
                                             Segmented { items: ["Выкл", "2 с", "4 с", "6 с", "8 с"]; current <=> root.set-fade; changed => { root.settings-changed(); } }
                                         }
                                         SettingRow {
                                             title: "Визуализатор";
-                                            hint: "Полоски под обложкой. Выключенный ничего не тратит";
+                                            hint: "Спектр звука под обложкой и вокруг пластинки";
                                             last: true;
                                             VerticalLayout { alignment: center; Toggle { on <=> root.set-visualizer; changed => { root.settings-changed(); } } }
                                         }
                                     }
                                     SettingsGroup {
-                                        title: "Оформление";
+                                        title: "Цветовая тема";
                                         Rectangle {
                                             property <int> cols: max(1, floor((self.width - 40px + 12px) / 160px));
                                             height: ceil(root.themes.length / self.cols) * 124px + 24px;
@@ -2506,7 +3434,7 @@ export component AppWindow inherits Window {
                                             IconButton { icon: "repeat"; clicked => { root.theme-reload(); } }
                                         }
                                     }
-                                    SettingsGroup {
+                                    if !root.independent: SettingsGroup {
                                         title: "Плеер";
                                         SettingRow {
                                             title: "Чем играть";
@@ -2633,7 +3561,7 @@ export component AppWindow inherits Window {
                                             VerticalLayout { alignment: center; Toggle { on <=> root.set-update-check; changed => { root.settings-changed(); } } }
                                         }
                                     }
-                                    SettingsGroup {
+                                    if !root.independent: SettingsGroup {
                                         title: "Аккаунт";
                                         SettingRow {
                                             title: root.username;
@@ -2647,6 +3575,8 @@ export component AppWindow inherits Window {
                                         for k[i] in [
                                             { key: "Пробел", what: "Пауза / продолжить" },
                                             { key: "Ctrl K", what: "Быстрый переход" },
+                                            { key: "Ctrl G", what: "Переключить Liquid Glass" },
+                                            { key: "Ctrl E", what: "Развернуть или свернуть плеер" },
                                             { key: "← →", what: "Перемотка на 5 секунд" },
                                             { key: "Ctrl + ← →", what: "Предыдущий / следующий трек" },
                                             { key: "↑ ↓", what: "Громкость" },
@@ -2668,10 +3598,43 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    Caption { text: "Tonearm " + root.version + " · неофициальный клиент, не связан со Spotify AB"; }
+                                    Caption { text: "Tonearm " + root.version + (root.navidrome ? " · Navidrome" : root.independent ? " · YouTube Music, Audius и файлы" : " · неофициальный клиент, не связан со Spotify AB"); }
                                 }
                             }
                         }
+                    }
+
+                    if root.listening && !root.lyrics-open: ListeningView {
+                        title: root.track-title;
+                        artist: root.track-artists;
+                        context: root.track-context;
+                        status: root.playback-label;
+                        can-like: true;
+                        swapping: root.track-swapping;
+                        spectrum: root.spectrum;
+                        visualizer: root.set-visualizer == 1 && root.effects-supported;
+                        liked: root.track-liked;
+                        favorite => { root.favorite-current(); }
+                        prev => { root.prev(); }
+                        next => { root.next(); }
+                        position-ms: root.position-ms;
+                        duration-ms: root.duration-ms;
+                        seek(v) => { root.seek(v); }
+                        artwork: root.track-image;
+                        backdrop: root.listening-backdrop(root.track-backdrop, Theme.bg,
+                            Theme.glass ? (Theme.dense ? 0.12 : 0.48) : 0.62, Theme.light);
+                        loaded: root.track-has-image;
+                        playing: root.playing-now;
+                        paused: !root.playing-now && root.play-view != PlayView.loading;
+                        next-title: root.queue-items.length > 0 ? root.queue-items[0].title : "";
+                        next-artist: root.queue-items.length > 0 ? root.queue-items[0].artist : "";
+                        queue-open: root.queue-open;
+                        close => { root.listening = false; }
+                        play => { root.toggle-play(); }
+                        open(artist) => { root.listening = false; root.open-playing(artist); }
+                        lyrics => { root.toggle-lyrics(); }
+                        radio => { root.radio-current(); }
+                        queue => { root.queue-open = !root.queue-open; }
                     }
 
                     // ── lyrics overlay
@@ -2778,12 +3741,12 @@ export component AppWindow inherits Window {
                         property <bool> shown: false;
                         init => { self.shown = true; }
                         x: (parent.width - self.width) / 2;
-                        y: self.shown ? 16px : -60px;
-                        animate y { duration: 320ms; easing: ease-out; }
-                        width: min(parent.width - 48px, toast-row.preferred-width + 32px);
-                        height: 48px;
-                        border-radius: 24px;
-                        background: root.offline || root.notice-is-error ? Theme.danger.with-alpha(0.2) : Theme.surface-2;
+                        y: self.shown ? parent.height - self.height - 16px : parent.height;
+                        animate y { duration: Theme.normal; easing: ease-out; }
+                        width: min(parent.width - 40px, 640px, toast-row.preferred-width + 12px);
+                        height: max(48px, toast-row.preferred-height + 12px);
+                        border-radius: 20px;
+                        background: root.offline || root.notice-is-error ? Theme.surface-2.mix(Theme.danger, 0.86) : Theme.surface-2;
                         border-width: 1px;
                         border-color: root.offline || root.notice-is-error ? Theme.danger.with-alpha(0.35) : Theme.line-2;
                         drop-shadow-blur: 20px;
@@ -2795,23 +3758,34 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.offline ? "Нет связи со Spotify · повтор через " + Fmt.clock(root.retry-in-secs * 1000) : root.notice;
                                 font-size: 13px;
+                                wrap: word-wrap;
                                 color: Theme.text-1;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            if root.offline: Button { y: 5px; text: "Повторить"; clicked => { root.retry-now(); } }
-                            if !root.offline: IconButton { y: 6px; icon: "close"; icon-size: 16px; clicked => { root.dismiss-notice(); } }
+                            if root.offline: Button { y: (parent.height - self.height) / 2; text: "Повторить"; clicked => { root.retry-now(); } }
+                            if !root.offline: IconButton { y: (parent.height - self.height) / 2; icon: "close"; icon-size: 16px; clicked => { root.dismiss-notice(); } }
                         }
                     }
 
                 }
 
-                // ── queue panel (slides in)
-                Rectangle {
+                }
+                if root.queue-open && !root.dock: Rectangle {
+                    border-radius: Theme.glass ? root.glass-radius : 0px;
+                    background: #00000055;
+                    TouchArea { clicked => { root.queue-open = false; } }
+                }
+                // On narrow windows the queue slides over the page.
+                queue-panel := Rectangle {
+                    x: parent.width - self.width;
+                    height: parent.height;
                     width: root.queue-open ? Layout.queue-width : 0px;
-                    animate width { duration: Theme.normal; easing: ease-out; }
+                    animate width { duration: root.dock ? 0ms : 170ms; easing: ease-out; }
                     clip: true;
-                    background: Theme.sidebar;
+                    border-radius: Theme.glass ? root.glass-radius : 0px;
+                    background: Theme.glass ? transparent : Theme.sidebar;
+                    if self.width > 0 && Theme.glass && (!root.scene-ready || !root.dock): Pane { radius: root.glass-radius; overlay: !root.dock; }
                     if self.width > 0: VerticalLayout {
                         x: 0;
                         width: Layout.queue-width;
@@ -2821,17 +3795,52 @@ export component AppWindow inherits Window {
                             padding-left: 20px;
                             padding-right: 12px;
                             Text { text: "Очередь"; font-family: Fonts.display; font-weight: 700; font-size: 18px; color: Theme.text-1; vertical-alignment: center; horizontal-stretch: 1; }
-                            IconButton { y: 6px; icon: "close"; clicked => { root.queue-open = false; } }
+                            IconButton { y: 6px; icon: "close"; tooltip: "Закрыть очередь"; clicked => { root.queue-open = false; } }
                         }
-                        HorizontalLayout { padding-left: 20px; height: 32px; Caption { text: "Сейчас играет"; vertical-alignment: center; } }
-                        if root.track-title != "": QueueLine {
-                            title: root.track-title;
-                            artist: root.track-artists;
-                            playing: true;
-                            playing-now: root.playing-now;
+                        if root.track-title != "": VerticalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            padding-bottom: 10px;
+                            spacing: 8px;
+                            Rectangle {
+                                height: 86px;
+                                border-radius: Theme.glass ? 20px : 14px;
+                                clip: true;
+                                background: Theme.card;
+                                if root.track-has-image: Image {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    source: root.track-backdrop;
+                                    image-fit: cover;
+                                }
+                                Rectangle {
+                                    border-radius: parent.border-radius;
+                                    border-width: 1px;
+                                    border-color: Theme.glass ? Theme.bevel : Theme.line;
+                                    background: @linear-gradient(100deg, Theme.bg.with-alpha(0.28), Theme.bg.with-alpha(0.83));
+                                }
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 12px;
+                                    Cover { width: 62px; height: 62px; source: root.track-image; loaded: root.track-has-image; placeholder-icon: "disc"; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 3px;
+                                        horizontal-stretch: 1;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 6px;
+                                            if root.playing-now: Equalizer { running: true; }
+                                            Text { text: root.playing-now ? "Сейчас играет" : root.play-view == PlayView.loading ? "Загрузка…" : root.play-view == PlayView.stopped ? "Последний трек" : "На паузе"; font-size: 11px; font-weight: 600; color: Theme.text-2; }
+                                        }
+                                        Text { text: root.track-title; font-size: 15px; color: Theme.text-1; font-weight: 600; overflow: elide; }
+                                        Text { text: root.track-artists; font-size: 12px; color: Theme.text-2; overflow: elide; }
+                                    }
+                                    VerticalLayout { alignment: center; PlayButton { size: 36px; playing: root.playing-now || root.play-view == PlayView.loading; clicked => { root.toggle-play(); } } }
+                                }
+                            }
                         }
-                        if root.track-title == "": HorizontalLayout { padding-left: 20px; height: 40px; Text { text: "Ничего не играет"; color: Theme.text-3; vertical-alignment: center; } }
-                        HorizontalLayout {
+                        if root.queue-items.length > 0: HorizontalLayout {
                             padding-left: 20px;
                             padding-right: 16px;
                             height: 40px;
@@ -2848,9 +3857,11 @@ export component AppWindow inherits Window {
                                 clear-t := TouchArea { mouse-cursor: pointer; clicked => { root.queue-clear(); } }
                             }
                         }
-                        queue-list := ListView {
+                        if root.queue-items.length > 0: ListView {
                             vertical-stretch: 1;
                             for q[i] in root.queue-items: QueueLine {
+                                code: q.code;
+                                manual: q.manual;
                                 title: q.title;
                                 artist: q.artist;
                                 draggable: true;
@@ -2868,15 +3879,27 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if root.queue-items.length == 0: HorizontalLayout {
-                            padding: 20px;
+                        if root.queue-items.length == 0: VerticalLayout {
                             vertical-stretch: 1;
-                            Text {
-                                text: "Очередь пуста. Добавьте трек через контекстное меню.";
-                                font-size: 13px;
-                                color: Theme.text-3;
-                                wrap: word-wrap;
-                                vertical-alignment: top;
+                            alignment: center;
+                            spacing: 10px;
+                            padding-left: 30px;
+                            padding-right: 30px;
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 56px; height: 56px;
+                                    border-radius: 28px;
+                                    background: Theme.accent.with-alpha(0.13);
+                                    Icon { name: "queue"; size: 26px; ink: Theme.accent-ink; }
+                                }
+                            }
+                            Text { text: "Очередь пуста"; font-size: 20px; font-family: Fonts.display; font-weight: 700; color: Theme.text-1; horizontal-alignment: center; }
+                            Text { text: "Нажми «…» у трека и выбери «Играть следующим» или «В конец очереди»."; font-size: 13px; wrap: word-wrap; color: Theme.text-2; horizontal-alignment: center; }
+                            HorizontalLayout {
+                                padding-top: 8px;
+                                alignment: center;
+                                Button { text: "Найти музыку"; icon: "search"; clicked => { root.queue-open = false; root.find-music(); } }
                             }
                         }
                     }
@@ -2884,47 +3907,45 @@ export component AppWindow inherits Window {
             }
 
             // ── player bar
-            Rectangle {
+            player-bar := Rectangle {
+                // Both side sections grow equally once the timeline has
+                // reached 640px. Outer padding and the two gaps take 68px.
+                property <length> side-width: max(320px, (self.width - 640px - 68px) / 2);
                 height: Layout.bar-height;
-                background: Theme.surface;
-                Rectangle { height: 1px; y: 0; background: Theme.line; }
+                background: Theme.glass ? transparent : Theme.surface;
+                if Theme.glass && !root.scene-ready: Pane { radius: root.player-radius; }
+                if !Theme.glass: Rectangle { height: 1px; y: 0; background: Theme.line; }
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 20px;
                     spacing: 16px;
                     // now playing: a new track slides in (cover grows back, title rises)
                     now := HorizontalLayout {
-                        width: 320px;
+                        width: player-bar.side-width;
                         spacing: 14px;
-                        property <bool> swap: false;
-                        property <duration> settle: self.swap ? 0ms : 460ms;
-                        property <string> title: root.track-title;
-                        changed title => {
-                            self.swap = true;
-                            swap-timer.running = true;
-                        }
-                        swap-timer := Timer {
-                            interval: 40ms;
-                            running: false;
-                            triggered => {
-                                self.running = false;
-                                now.swap = false;
-                            }
-                        }
+                        property <duration> settle: root.track-swapping ? 0ms : 460ms;
                         Rectangle {
                             width: 56px;
                             Cover {
-                                width: now.swap ? 40px : 56px;
+                                width: root.track-swapping ? 40px : 56px;
                                 height: self.width;
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
-                                opacity: now.swap ? 0 : 1;
+                                opacity: root.track-swapping ? 0 : 1;
                                 animate width { duration: now.settle; easing: cubic-bezier(0.2, 0.9, 0.3, 1.3); }
                                 animate opacity { duration: now.settle; easing: ease-out; }
                                 source: root.track-image;
                                 loaded: root.track-has-image;
-                                placeholder-icon: "play";
-                                TouchArea { mouse-cursor: pointer; clicked => { root.toggle-lyrics(); } }
+                                placeholder-icon: root.track-title == "" ? "music" : "disc";
+                                if cover-hit.has-hover: Rectangle {
+                                    background: #00000073;
+                                    Icon { name: root.track-title == "" ? "search" : root.listening ? "down" : "expand"; size: 23px; ink: #fff; }
+                                }
+                                Tooltip { text: root.track-title == "" ? @markdown("Найти музыку") : @markdown("Развернуть или свернуть плеер  ·  Ctrl+E"); }
+                                cover-hit := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.show-listening(); }
+                                }
                             }
                             if root.set-visualizer == 1 && root.effects-supported && root.play-view == PlayView.playing: Rectangle {
                                 y: parent.height - 14px;
@@ -2942,10 +3963,10 @@ export component AppWindow inherits Window {
                         }
                         Rectangle {
                             horizontal-stretch: 1;
-                            opacity: now.swap ? 0 : 1;
+                            opacity: root.track-swapping ? 0 : 1;
                             animate opacity { duration: now.settle; easing: ease-out; }
                             VerticalLayout {
-                                y: now.swap ? 10px : 0px;
+                                y: root.track-swapping ? 10px : 0px;
                                 animate y { duration: now.settle; easing: ease-out; }
                                 height: parent.height;
                                 alignment: center;
@@ -2955,35 +3976,40 @@ export component AppWindow inherits Window {
                                     text: root.track-title != "" ? root.track-title : "Ничего не играет";
                                     font-size: 14px;
                                     font-weight: 600;
-                                    color: root.track-title == "" ? Theme.text-3 : title-t.has-hover ? Theme.accent : Theme.text-1;
+                                    color: title-t.has-hover ? Theme.accent-ink : Theme.text-1;
                                     animate color { duration: Theme.fast; }
                                     overflow: elide;
                                     title-t := TouchArea {
-                                        enabled: root.track-title != "";
                                         mouse-cursor: pointer;
-                                        clicked => { root.open-playing(false); }
+                                        clicked => { if root.track-title == "" { root.find-music(); } else { root.open-playing(false); } }
                                     }
                                 }
                                 Text {
-                                    text: root.track-artists;
+                                    text: root.play-view == PlayView.loading ? "Загрузка…" : root.track-title == "" ? "Найти музыку" : root.track-artists;
                                     font-size: 12px;
                                     color: artist-t.has-hover ? Theme.text-1 : Theme.text-2;
                                     animate color { duration: Theme.fast; }
                                     overflow: elide;
                                     artist-t := TouchArea {
-                                        enabled: root.track-artists != "";
+                                        enabled: root.track-title == "" || root.track-artists != "";
                                         mouse-cursor: pointer;
-                                        clicked => { root.open-playing(true); }
+                                        clicked => { if root.track-title == "" { root.find-music(); } else { root.open-playing(true); } }
                                     }
                                 }
                                 if root.remote-name != "": HorizontalLayout {
                                     spacing: 6px;
-                                    Icon { name: "devices"; size: 12px; ink: Theme.accent; }
-                                    Text { text: "Играет на «" + root.remote-name + "»"; font-size: 11px; color: Theme.accent; overflow: elide; }
+                                    Icon { name: "devices"; size: 12px; ink: Theme.accent-ink; }
+                                    Text { text: "Играет на «" + root.remote-name + "»"; font-size: 11px; color: Theme.accent-ink; overflow: elide; }
                                 }
                             }
                         }
-                        if root.track-title != "": IconButton { y: (parent.height - self.height) / 2; icon: "radio"; icon-size: 18px; clicked => { root.radio-current(); } }
+                        if root.track-title != "": IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: root.track-liked ? "heart-fill" : "heart";
+                            tooltip: root.track-liked ? "Убрать из любимых" : "В любимые";
+                            active: root.track-liked;
+                            clicked => { root.favorite-current(); }
+                        }
                     }
                     // transport + progress
                     VerticalLayout {
@@ -2993,17 +4019,21 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             alignment: center;
                             spacing: 10px;
-                            IconButton { icon: "shuffle"; active: root.shuffle-on; clicked => { root.toggle-shuffle(); } }
-                            IconButton { icon: "prev"; icon-size: 18px; clicked => { root.prev(); } }
+                            IconButton { icon: "shuffle"; tooltip: "Вперемешку"; active: root.shuffle-on; clicked => { root.toggle-shuffle(); } }
+                            IconButton { icon: "prev"; icon-size: 20px; tooltip: "Предыдущий трек  ·  Ctrl+←"; clicked => { root.prev(); } }
                             PlayButton {
-                                size: 40px;
+                                size: 42px;
                                 fill: Theme.text-1;
                                 ink: Theme.bg;
                                 playing: root.play-view == PlayView.playing || root.play-view == PlayView.loading;
-                                clicked => { root.toggle-play(); }
+                                clicked => {
+                                    if root.independent && root.track-title == "" && root.play-view == PlayView.stopped && root.queue-items.length == 0 {
+                                        root.find-music();
+                                    } else { root.toggle-play(); }
+                                }
                             }
-                            IconButton { icon: "next"; icon-size: 18px; clicked => { root.next(); } }
-                            IconButton { icon: "repeat"; active: root.repeat-mode != 0; badge: root.repeat-mode == 2 ? "1" : ""; clicked => { root.cycle-repeat(); } }
+                            IconButton { icon: "next"; icon-size: 20px; tooltip: "Следующий трек  ·  Ctrl+→"; clicked => { root.next(); } }
+                            IconButton { icon: "repeat"; tooltip: root.repeat-mode == 0 ? "Повторять очередь" : root.repeat-mode == 1 ? "Повторять трек" : "Выключить повтор"; active: root.repeat-mode != 0; badge: root.repeat-mode == 2 ? "1" : ""; clicked => { root.cycle-repeat(); } }
                         }
                         HorizontalLayout {
                             spacing: 10px;
@@ -3019,7 +4049,8 @@ export component AppWindow inherits Window {
                             }
                             Slider {
                                 horizontal-stretch: 1;
-                                smooth: root.play-view == PlayView.playing;
+                                duration-ms: root.duration-ms;
+                                fill: Theme.glass ? Theme.accent : Theme.text-1;
                                 value: root.duration-ms > 0 ? root.position-ms / root.duration-ms : 0;
                                 moving(v) => { root.scrub-ms = v * root.duration-ms; }
                                 committed(v) => {
@@ -3039,15 +4070,24 @@ export component AppWindow inherits Window {
                     }
                     // right side
                     HorizontalLayout {
-                        width: 320px;
+                        width: player-bar.side-width;
                         alignment: end;
-                        spacing: 4px;
-                        IconButton { y: (parent.height - self.height) / 2; icon: "mini"; active: root.mini-open; tooltip: "Мини-плеер (Ctrl+M)"; clicked => { root.toggle-mini(); } }
-                        IconButton { y: (parent.height - self.height) / 2; icon: "lyrics"; active: root.lyrics-open; clicked => { root.toggle-lyrics(); } }
-                        IconButton { y: (parent.height - self.height) / 2; icon: "queue"; active: root.queue-open; clicked => { root.queue-open = !root.queue-open; } }
-                        IconButton {
+                        spacing: 2px;
+                        if root.track-title != "": IconButton { y: (parent.height - self.height) / 2; icon: "radio"; icon-size: 19px; tooltip: "Радио по треку"; clicked => { root.radio-current(); } }
+                        if root.track-title != "": IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: root.listening ? "down" : "expand";
+                            tooltip: root.listening ? "Свернуть плеер  ·  Ctrl+E" : "Развернуть плеер  ·  Ctrl+E";
+                            active: root.listening;
+                            clicked => { root.show-listening(); }
+                        }
+                        IconButton { y: (parent.height - self.height) / 2; icon: "mini"; active: root.mini-open; tooltip: "Мини-плеер  ·  Ctrl+M"; clicked => { root.toggle-mini(); } }
+                        IconButton { y: (parent.height - self.height) / 2; icon: "lyrics"; active: root.lyrics-open; tooltip: "Текст песни  ·  L"; enabled: root.track-title != ""; clicked => { root.toggle-lyrics(); } }
+                        IconButton { y: (parent.height - self.height) / 2; icon: "queue"; active: root.queue-open; tooltip: "Очередь  ·  Q"; clicked => { root.queue-open = !root.queue-open; } }
+                        if !root.independent: IconButton {
                             y: (parent.height - self.height) / 2;
                             icon: "devices";
+                            tooltip: "Выбрать устройство";
                             active: root.remote-name != "";
                             clicked => {
                                 root.refresh-devices();
@@ -3057,6 +4097,7 @@ export component AppWindow inherits Window {
                         IconButton {
                             y: (parent.height - self.height) / 2;
                             icon: root.volume-level == 0 ? "mute" : "volume";
+                            tooltip: root.volume-level == 0 ? "Включить звук" : "Выключить звук";
                             property <int> before-mute: 70;
                             clicked => {
                                 if root.volume-level > 0 { self.before-mute = root.volume-level; root.volume-level = 0; } else { root.volume-level = self.before-mute; }
@@ -3064,7 +4105,8 @@ export component AppWindow inherits Window {
                             }
                         }
                         Slider {
-                            width: 110px;
+                            width: root.track-title == "" ? 108px : root.independent ? 90px : 54px;
+                            volume: true;
                             y: (parent.height - self.height) / 2;
                             value: root.volume-level / 100;
                             committed(v) => {
@@ -3084,6 +4126,82 @@ export component AppWindow inherits Window {
             }
         }
 
+        if root.mix-dialog != 0: Rectangle {
+            background: #000000a6;
+            TouchArea { clicked => { root.mix-dialog = 0; } }
+            Rectangle {
+                width: 456px;
+                height: dialog-content.preferred-height;
+                border-radius: 18px;
+                border-color: Theme.line-2;
+                border-width: 1px;
+                background: Theme.surface;
+                TouchArea {}
+                dialog-content := VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        Heading {
+                            text: root.mix-dialog == 2 ? "Добавить в плейлист" : root.mix-dialog == 3 ? "Название плейлиста" : root.mix-dialog == 4 ? "Удалить плейлист?" : "Новый плейлист";
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        IconButton { icon: "close"; clicked => { root.mix-dialog = 0; } }
+                    }
+                    if root.mix-dialog == 4: Text {
+                        text: "Плейлист «" + root.page-title + "» будет удалён с этого компьютера. Файлы останутся на диске.";
+                        color: Theme.text-2;
+                        wrap: word-wrap;
+                    }
+                    if root.mix-dialog == 2: Text { text: root.mix-title; font-size: 14px; color: Theme.text-2; overflow: elide; }
+                    if root.mix-dialog == 2 && root.playlists.length > 1: ScrollView {
+                        height: min(root.playlists.length - 1, 4) * 52px;
+                        VerticalLayout {
+                        for p in root.playlists: SidebarRow {
+                            visible: p.uri.starts-with("mix:");
+                            height: self.visible ? 52px : 0px;
+                            name: p.name;
+                            sub: Ru.tracks(p.count);
+                            image: p.image;
+                            has-image: p.has-image;
+                            clicked => { root.save-mix(p.uri); }
+                        }
+                        }
+                    }
+                    if root.mix-dialog != 4: Rectangle {
+                        height: 46px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: title-input.has-focus ? Theme.accent : Theme.line;
+                        background: Theme.surface-2;
+                        if root.mix-name == "": Text { x: 14px; width: parent.width - 28px; text: "Название нового плейлиста"; color: Theme.text-3; vertical-alignment: center; }
+                        title-input := TextInput {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: parent.height;
+                            single-line: true;
+                            color: Theme.text-1;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.on-accent;
+                            vertical-alignment: center;
+                            text <=> root.mix-name;
+                            init => { self.focus(); self.select-all(); }
+                            accepted => { root.save-mix(root.mix-dialog == 3 ? root.active-uri : ""); }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 10px;
+                        Button { text: "Отмена"; kind: ButtonKind.ghost; clicked => { root.mix-dialog = 0; } }
+                        Button {
+                            text: root.mix-dialog == 4 ? "Удалить" : root.mix-dialog == 3 ? "Сохранить" : root.mix-dialog == 2 ? "Создать и добавить" : "Создать";
+                            kind: root.mix-dialog == 4 ? ButtonKind.danger : ButtonKind.primary;
+                            clicked => { root.save-mix(root.mix-dialog >= 3 ? root.active-uri : ""); }
+                        }
+                    }
+                }
+            }
+        }
         // ── quick jump palette (Ctrl+K)
         if root.smart-editor && root.auth-view == AuthView.logged-in: SmartEditor {
             is-new: root.ed-new;
@@ -3215,6 +4333,36 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                 }
+            }
+        }
+        if root.auth-view != AuthView.logged-in: Button {
+            x: parent.width - self.width - 26px; y: 22px;
+            width: self.min-width;
+            icon: "music"; text: "Сменить режим";
+            clicked => { root.show-modes(); }
+        }
+        if root.import-open: LibraryImport {
+            mode: root.mode-index;
+            busy: root.import-busy;
+            message: root.import-message;
+            failed: root.import-failed;
+            close => { root.import-open = false; keys.focus(); }
+            connect => { root.import-open = false; root.show-modes(); }
+            load(account,path) => { root.import-library(account,path); }
+        }
+        if root.modes-open: ModePicker {
+            active: root.mode-persisted ? root.mode-index : -1;
+            selected <=> root.mode-target;
+            saved-url: root.server-url;
+            saved-user: root.server-user;
+            busy: root.mode-busy;
+            error <=> root.mode-error;
+            checking: root.mode-change == ModeChange.checking;
+            close => { root.close-modes(); }
+            cancel => { root.cancel-mode-check(); }
+            apply(i, address, user, secret) => {
+                keys.focus();
+                root.switch-mode(i, address, user, secret);
             }
         }
     }

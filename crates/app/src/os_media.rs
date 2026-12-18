@@ -120,6 +120,11 @@ pub fn init(
     true
 }
 
+/// Release the OS callback and its command senders before awaiting the workers.
+pub fn shutdown() {
+    MEDIA.with(|media| drop(media.borrow_mut().take()));
+}
+
 fn seek_by(position: &AtomicU32, dir: SeekDirection, by: Duration) -> PlayerCommand {
     let now = position.load(Ordering::Relaxed);
     let by = u32::try_from(by.as_millis()).unwrap_or(u32::MAX);

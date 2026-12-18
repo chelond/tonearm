@@ -1,0 +1,359 @@
+import { Theme, Fonts, Fmt, Cover, Icon, IconButton, PlayButton, Slider, Equalizer } from "theme.slint";
+import { Vinyl } from "discover.slint";
+
+// A small local path per frequency band keeps each changing stroke bounded.
+// The same geometry works with the accelerated and software renderers.
+component SpectrumRay inherits Path {
+    in property <angle> direction;
+    in property <float> level;
+    in property <length> diameter;
+    private property <length> reach: 1px + self.level * min(26px, self.diameter * 0.085);
+    width: 64px;
+    height: 64px;
+    viewbox-width: 64;
+    viewbox-height: 64;
+    stroke-line-cap: round;
+    stroke-width: clamp(root.diameter / 86, 2px, 4px);
+    stroke: Theme.accent-ink.mix(Theme.light ? #762450 : #ffdfb6, root.level * 0.8)
+        .with-alpha(0.38 + 0.62 * root.level);
+    MoveTo { x: 32; y: 32; }
+    LineTo {
+        x: 32 + root.reach / 1px * Math.cos(root.direction);
+        y: 32 + root.reach / 1px * Math.sin(root.direction);
+    }
+}
+
+// Animate the record texture independently of the cover, shadow and background.
+// Use a fixed cadence so a high-refresh display need not repaint at its full rate.
+component Sleeve inherits Rectangle {
+    in property <length> side;
+    in property <image> artwork;
+    in property <bool> loaded;
+    in property <bool> playing;
+    in property <bool> visualizer;
+    in property <[float]> spectrum;
+    in property <float> entrance;
+    private property <float> reveal: hit.has-hover || root.playing ? 1 : 0.85;
+    animate reveal { duration: 320ms; easing: ease-out; }
+    private property <int> phase;
+    Timer {
+        interval: 40ms;
+        running: root.playing;
+        triggered => { root.phase = Math.mod(root.phase + 1, 150); }
+    }
+    callback clicked();
+    width: root.side * 1.46;
+    height: root.side;
+    record := Vinyl {
+        x: root.reveal * root.entrance * (parent.width - self.width);
+        diameter: root.side * 0.96;
+        rotation: root.phase * 2.4deg;
+        for i in 5: Rectangle {
+            private property <angle> angle: (root.phase - i) * 2.4deg;
+            width: (5 - i * 0.65) * 1px;
+            height: self.width;
+            x: parent.width * (0.5 + 0.455 * Math.cos(self.angle)) - self.width / 2;
+            y: parent.height * (0.5 + 0.455 * Math.sin(self.angle)) - self.height / 2;
+            border-radius: self.width / 2;
+            background: #ffe1be;
+            opacity: 0.82 - 0.16 * i;
+        }
+    }
+    // Mirror the existing audio bands around the bass at three o'clock.
+    // No analyser, polling or additional clock is needed for this view.
+    if root.visualizer && root.playing && root.spectrum.length > 0: Rectangle {
+        x: record.x;
+        width: record.width;
+        height: record.height;
+        private property <length> radius: self.width / 2 + 6px;
+        private property <int> center-band: root.spectrum.length - 1;
+        for i in root.spectrum.length * 2 - 1: SpectrumRay {
+            direction: (i - parent.center-band) * 74deg / max(1, parent.center-band);
+            diameter: parent.width;
+            level: clamp(root.spectrum[abs(i - parent.center-band)], 0, 1) * root.entrance;
+            x: (parent.width - self.width) / 2 + parent.radius * Math.cos(self.direction);
+            y: (parent.height - self.height) / 2 + parent.radius * Math.sin(self.direction);
+        }
+    }
+    Cover {
+        width: root.side;
+        height: root.side;
+        x: 0;
+        y: (1 - root.entrance) * 18px;
+        source: root.artwork;
+        loaded: root.loaded;
+        placeholder-icon: "disc";
+        radius: root.side * (Theme.glass ? 0.075 : 0.042);
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-x: 5px;
+        drop-shadow-offset-y: 8px;
+        Rectangle {
+            border-radius: parent.border-radius;
+            border-width: 1px;
+            border-color: Theme.glass ? Theme.bevel : #ffffff1a;
+            background: @linear-gradient(125deg, #ffffff17, transparent 38%, transparent 85%, #ffffff12);
+        }
+        if hit.has-hover: Rectangle {
+            border-radius: parent.border-radius;
+            background: #100d1755;
+            Icon { name: root.playing ? "pause" : "play"; size: 44px; ink: #fff; }
+        }
+    }
+    accessible-role: button;
+    accessible-label: "Воспроизведение или пауза";
+    accessible-action-default => { root.clicked(); }
+    Tooltip { text: @markdown("Воспроизведение или пауза  ·  Пробел"); }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component ListeningView inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <string> context;
+    in property <string> status;
+    in property <string> next-title;
+    in property <string> next-artist;
+    in property <image> artwork;
+    in property <image> backdrop;
+    in property <bool> loaded;
+    in property <bool> playing;
+    in property <bool> paused;
+    in property <bool> swapping;
+    in property <bool> visualizer;
+    in property <[float]> spectrum;
+    in property <bool> queue-open;
+    in property <bool> can-like;
+    in property <bool> liked;
+    in property <int> position-ms;
+    in property <int> duration-ms;
+    callback favorite();
+    callback prev();
+    callback next();
+    callback seek(float);
+    callback close();
+    callback play();
+    callback lyrics();
+    callback radio();
+    callback queue();
+    callback open(bool);
+    private property <bool> mounted;
+    // Give the first frame a closed sleeve before starting the transition.
+    Timer {
+        interval: 16ms;
+        running: !root.mounted;
+        triggered => { root.mounted = true; }
+    }
+    private property <float> entrance: root.mounted && !root.swapping ? 1 : 0;
+    animate entrance { duration: root.swapping ? 0ms : 420ms; easing: ease-out; }
+    private property <bool> stacked: self.height >= self.width * 0.96 && self.height > 690px;
+    private property <length> space: clamp(self.width * 0.055, 28px, 70px);
+    private property <length> available: min(1380px, self.width - 2 * self.space);
+    private property <bool> compact: root.height < 550px || (root.stacked && root.height < 850px);
+    private property <length> side: root.stacked ? min(426px, self.width * 0.54, self.height * 0.39, self.height - 466px)
+        : min(426px, root.available * 0.34, self.height * 0.58);
+    private property <length> margin-left: (self.width - root.available) / 2;
+    private property <length> middle: self.height / 2 + (root.next-title == "" ? 0px : -16px);
+    private property <length> type-size: clamp(root.available / 18, 30px, root.compact ? 32px : 58px);
+    // Keep the underlying page alive so closing the record returns to the
+    // exact song, scroll position and filters.
+    clip: true;
+    border-radius: Theme.glass ? 24px : 0px;
+    background: Theme.glass ? transparent : Theme.bg;
+    if root.loaded: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.backdrop;
+        image-fit: fill;
+        image-rendering: smooth;
+    }
+    Rectangle {
+        width: root.side * 2.4;
+        height: self.width;
+        x: jacket.x + (jacket.width - self.width) / 2;
+        y: jacket.y + (jacket.height - self.height) / 2;
+        background: @radial-gradient(circle, Theme.accent.with-alpha(0.32), Theme.accent.with-alpha(0) 70%);
+    }
+    Image {
+        source: @image-url("grooves.png");
+        width: parent.width;
+        height: min(parent.height * 0.78, parent.width * 0.54);
+        y: parent.height - self.height;
+        image-fit: fill;
+        image-rendering: smooth;
+        opacity: Theme.light ? 0.13 : 0.11;
+    }
+    Rectangle {
+        background: root.loaded ? transparent : Theme.bg.with-alpha(0.32);
+        border-width: Theme.glass ? 1px : 0px;
+        border-radius: root.border-radius;
+        border-color: Theme.bevel;
+    }
+    // Consume background clicks so the hidden list can't start playback.
+    TouchArea { }
+    HorizontalLayout {
+        x: root.space;
+        width: root.width - root.space * 2;
+        y: 22px;
+        height: 40px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Icon { name: "disc"; size: 20px; ink: Theme.text-1; } }
+        Text {
+            text: root.context == "" ? "Плеер" : root.context;
+            font-size: 15px;
+            color: Theme.text-1;
+            font-weight: 600;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.can-like: IconButton {
+            y: 2px;
+            icon: root.liked ? "heart-fill" : "heart";
+            active: root.liked;
+            tooltip: root.liked ? "Убрать из любимых" : "В любимые";
+            clicked => { root.favorite(); }
+        }
+        IconButton { icon: "down"; y: 2px; tooltip: "Свернуть плеер  ·  Esc"; clicked => { root.close(); } }
+    }
+    jacket := Sleeve {
+        x: root.stacked ? (root.width - self.width) / 2 : root.margin-left;
+        y: root.stacked ? max(76px, root.middle - (root.side + details.height + 26px)/2) : root.middle - root.side/2;
+        side: root.side;
+        entrance: root.entrance;
+        visualizer: root.visualizer;
+        spectrum: root.spectrum;
+        artwork: root.artwork;
+        loaded: root.loaded;
+        playing: root.playing;
+        clicked => { root.play(); }
+    }
+    details := VerticalLayout {
+        x: root.stacked ? (root.width - self.width) / 2 : root.margin-left + jacket.width + root.space * 0.8;
+        width: root.stacked ? min(root.available, 620px) : root.available - jacket.width - root.space * 0.8;
+        height: self.preferred-height;
+        y: root.stacked ? jacket.y + jacket.height + 26px : root.middle - self.height/2;
+        alignment: center;
+        spacing: root.compact ? 6px : 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: root.stacked ? center : start;
+            if root.playing: VerticalLayout { alignment: center; Equalizer { running: true; ink: Theme.text-1; } }
+            Text { text: root.status; font-size: 13px; font-weight: 600; color: Theme.text-2; }
+        }
+        Text {
+            text: root.title;
+            x: root.stacked ? 0px : (1 - root.entrance) * 18px;
+            width: details.width;
+            opacity: 0.3 + root.entrance * 0.7;
+            max-lines: 2;
+            wrap: word-wrap;
+            font-family: Fonts.display;
+            font-weight: 700;
+            font-size: root.type-size;
+            color: Theme.text-1;
+            horizontal-alignment: root.stacked ? center : left;
+            overflow: elide;
+            Tooltip { text: @markdown("\{root.title}"); }
+            title-hit := TouchArea { mouse-cursor: pointer; clicked => { root.open(false); } }
+        }
+        if root.artist != "": Text {
+            text: root.artist;
+            x: root.stacked ? 0px : (1 - root.entrance) * 28px;
+            width: details.width;
+            opacity: 0.2 + root.entrance * 0.8;
+            font-size: clamp(root.type-size * 0.48, 17px, 26px);
+            color: artist-hit.has-hover ? Theme.text-1 : Theme.text-2;
+            horizontal-alignment: root.stacked ? center : left;
+            overflow: elide;
+            Tooltip { text: @markdown("\{root.artist}"); }
+            artist-hit := TouchArea { mouse-cursor: pointer; clicked => { root.open(true); } }
+        }
+        if root.duration-ms > 0: VerticalLayout {
+            padding-top: root.compact ? 3px : 10px;
+            timeline := Slider {
+                duration-ms: root.duration-ms;
+                value: root.position-ms / max(1, root.duration-ms);
+                fill: Theme.accent-ink;
+                committed(ratio) => { root.seek(ratio); }
+            }
+            HorizontalLayout {
+                Text {
+                    text: Fmt.clock(timeline.shown * root.duration-ms);
+                    font-family: Fonts.mono;
+                    font-size: 12px;
+                    color: Theme.text-2;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: Fmt.clock(root.duration-ms);
+                    font-family: Fonts.mono;
+                    font-size: 12px;
+                    color: Theme.text-2;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: clamp(root.available * 0.022, 10px, 24px);
+            padding-top: root.duration-ms > 0 ? 0px : 12px;
+            VerticalLayout { alignment: center; IconButton {
+                icon: "radio"; tooltip: "Радио по треку"; clicked => { root.radio(); }
+            } }
+            VerticalLayout { alignment: center; IconButton {
+                icon: "prev"; icon-size: 24px; tooltip: "Предыдущий трек  ·  Ctrl+←"; clicked => { root.prev(); }
+            } }
+            PlayButton {
+                playing: !root.paused;
+                size: root.compact ? 54px : 64px;
+                fill: Theme.text-1;
+                ink: Theme.bg;
+                clicked => { root.play(); }
+            }
+            VerticalLayout { alignment: center; IconButton {
+                icon: "next"; icon-size: 24px; tooltip: "Следующий трек  ·  Ctrl+→"; clicked => { root.next(); }
+            } }
+            VerticalLayout { alignment: center; IconButton {
+                icon: "lyrics"; tooltip: "Текст песни"; clicked => { root.lyrics(); }
+            } }
+        }
+    }
+    if root.next-title != "": Rectangle {
+        private property <length> lift: show-queue.has-hover ? 4px : 0px;
+        animate lift { duration: Theme.normal; easing: ease-out; }
+        y: root.height - 82px - self.lift;
+        width: min(root.available, 620px);
+        height: 56px;
+        border-radius: Theme.glass ? 28px : 14px;
+        background: show-queue.has-hover ? Theme.selected : Theme.glass ? Theme.film : Theme.hover;
+        animate background { duration: Theme.fast; }
+        border-color: Theme.glass ? Theme.bevel : Theme.line;
+        border-width: 1px;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 14px;
+            VerticalLayout { alignment: center; Icon { name: "queue"; ink: root.queue-open ? Theme.accent : Theme.text-1; } }
+            Text { text: "Далее"; color: Theme.text-2; font-size: 13px; vertical-alignment: center; }
+            Text {
+                text: root.next-title + (root.next-artist != "" ? "  ·  " + root.next-artist : "");
+                color: Theme.text-1;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout { alignment: center; Icon { name: "forward"; size: 16px; } }
+        }
+        accessible-role: button;
+        accessible-label: "Открыть очередь. Далее " + root.next-title;
+        accessible-action-default => { root.queue(); }
+        show-queue := TouchArea {
+            y: 0;
+            height: parent.height + parent.lift;
+            mouse-cursor: pointer;
+            clicked => { root.queue(); }
+        }
+    }
+}

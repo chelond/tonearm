@@ -1,0 +1,246 @@
+import { Theme, Fonts, Icon, Button, IconButton, ButtonKind, Caption, Segmented } from "theme.slint";
+
+component ModeCard inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <string> icon;
+    in property <color> tint;
+    in property <bool> selected;
+    callback choose();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.choose(); }
+    horizontal-stretch: 1;
+    border-radius: 16px;
+    background: root.selected ? root.tint.with-alpha(0.13) : area.has-hover ? Theme.pressed : Theme.hover;
+    border-width: 1px;
+    border-color: root.selected ? root.tint : Theme.line-2;
+    animate background, border-color { duration: Theme.fast; }
+    Rectangle {
+        x: 14px; y: 13px;
+        height: 30px; width: 30px;
+        border-radius: 15px;
+        background: root.tint.with-alpha(0.17);
+        Icon { name: root.icon; ink: root.tint; size: 18px; }
+    }
+    if root.selected: Icon {
+        x: parent.width - 30px; y: 17px;
+        name: "check"; size: 17px; ink: root.tint;
+    }
+    Text { x: 14px; y: 51px; text: root.label; font-weight: 700; font-size: 15px; color: Theme.text-1; }
+    Text { x: 14px; y: 73px; text: root.detail; font-size: 12px; color: Theme.text-2; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.choose(); } }
+}
+
+component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> secret;
+    in property <bool> locked;
+    in-out property <string> value <=> input.text;
+    callback submit();
+    height: 64px;
+    horizontal-stretch: 1;
+    Caption { x: 2px; y: 0px; text: root.label; font-size: 13px; }
+    Rectangle {
+        y: 22px;
+        height: 42px;
+        background: Theme.bg;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent-ink : Theme.line-2;
+        if input.text == "": Text {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            vertical-alignment: center; overflow: elide;
+            font-size: 13px; color: Theme.text-3; text: root.placeholder;
+        }
+        input := TextInput {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            font-size: 14px; color: Theme.text-1;
+            single-line: true;
+            read-only: root.locked;
+            vertical-alignment: center;
+            input-type: root.secret ? password : text;
+            accessible-label: root.label;
+            accepted => { root.submit(); }
+        }
+    }
+}
+
+export component ModePicker inherits Rectangle {
+    in property <int> active;
+    in-out property <int> selected;
+    in property <string> saved-url;
+    in property <string> saved-user;
+    in-out property <string> error;
+    in property <bool> busy;
+    in property <bool> checking;
+    callback cancel();
+    callback close();
+    callback apply(int,string,string,string);
+    private property <string> address: root.saved-url;
+    private property <string> username: root.saved-user;
+    private property <string> password;
+    private property <int> login-method: root.saved-url != "" && root.saved-user == "" ? 1 : 0;
+    private property <bool> key-login: root.login-method == 1;
+    private property <bool> saved: root.saved-url != "" && root.saved-url == root.address
+        && (root.key-login ? root.saved-user == "" : root.saved-user != "" && root.saved-user == root.username);
+    function select(i:int) {
+        if root.busy { return; }
+        root.selected = i;
+        root.error = "";
+        root.password = "";
+    }
+    function submit() {
+        if root.busy { return; }
+        if root.selected == root.active && root.active != 2 { root.close(); return; }
+        if root.selected == 2 && (root.address == "" || (!root.key-login && root.username == "") || (!root.saved && root.password == "")) {
+            root.error = "Укажите адрес сервера и данные входа.";
+            return;
+        }
+        root.apply(root.selected, root.address, root.key-login ? "" : root.username, root.password);
+        root.password = "";
+    }
+    background: #05040bb0;
+    TouchArea { clicked => { if !root.busy { root.close(); } } }
+    Rectangle {
+        width: min(636px, parent.width - 48px);
+        height: body.preferred-height;
+        background: Theme.surface;
+        border-radius: 24px;
+        border-width: 1px;
+        border-color: Theme.line-2;
+        drop-shadow-color: #00000066;
+        drop-shadow-blur: 24px;
+        TouchArea {}
+        body := VerticalLayout {
+            padding: 26px; spacing: 15px;
+            header := HorizontalLayout {
+                height: 36px;
+                Text { text: "Режим прослушивания"; font-size: 25px; font-family: Fonts.display; font-weight: 700; color: Theme.text-1; vertical-alignment: center; horizontal-stretch: 1; }
+                IconButton { icon: "close"; tooltip: "Закрыть"; enabled: !root.busy || root.checking; clicked => { root.close(); } }
+            }
+            HorizontalLayout {
+                height: 104px; spacing: 10px;
+                ModeCard { label: "Без аккаунта"; detail: "Бесплатно"; icon: "music"; tint: Theme.light ? #9b4280 : #ff99b8; selected: root.selected == 0; choose => { root.select(0); } }
+                ModeCard { label: "Spotify"; detail: "С аккаунтом"; icon: "user"; tint: Theme.light ? #137944 : #59db98; selected: root.selected == 1; choose => { root.select(1); } }
+                ModeCard { label: "Navidrome"; detail: "Свой сервер"; icon: "devices"; tint: Theme.light ? #315bd4 : #89b9ff; selected: root.selected == 2; choose => { root.select(2); } }
+            }
+            if root.selected != 2: Text {
+                color: Theme.text-2; wrap: word-wrap; font-size: 14px;
+                text: root.selected == 0 ? "Слушайте музыку из открытых каталогов YouTube Music и Audius или добавляйте файлы с компьютера."
+                    : "Войдите в Spotify через браузер. Для полного воспроизведения в Tonearm нужен Spotify Premium.";
+            }
+            if root.selected == 2: VerticalLayout {
+                spacing: 12px;
+                Field { locked: root.busy; label: "Адрес сервера"; placeholder: "https://music.example.org"; value <=> root.address; submit => { root.submit(); } }
+                HorizontalLayout {
+                    alignment: start;
+                    Segmented {
+                        items: ["Логин и пароль", "API-ключ"];
+                        current <=> root.login-method;
+                        changed(i) => { root.password = ""; root.error = ""; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    if !root.key-login: Field { locked: root.busy; label: "Логин"; placeholder: "Имя пользователя"; value <=> root.username; submit => { root.submit(); } }
+                    Field { locked: root.busy; label: root.key-login ? "API-ключ" : "Пароль"; placeholder: root.saved ? "Сохранён · введите для замены" : root.key-login ? "Вставьте ключ" : "Введите пароль"; secret: true; value <=> root.password; submit => { root.submit(); } }
+                }
+                Caption {
+                    wrap: word-wrap;
+                    text: root.address.starts-with("http://") ? "HTTP не шифрует соединение. Для удалённого сервера используйте HTTPS." : "Данные входа сохраняются в защищённом хранилище Tonearm.";
+                }
+            }
+            if root.error != "": Text { color: Theme.danger; text: root.error; wrap: word-wrap; font-size: 13px; }
+            footer := HorizontalLayout {
+                spacing: 12px;
+                Caption { text: root.busy ? (root.checking ? "Проверяем подключение…" : "Сохраняем выбор…") : "При смене режима Tonearm перезапустится."; vertical-alignment: center; horizontal-stretch: 1; }
+                Button {
+                    kind: root.checking ? ButtonKind.secondary : ButtonKind.primary;
+                    text: root.checking ? "Отмена" : root.busy ? "Подождите…" : root.selected == 2 ? "Подключить" : root.active == root.selected ? "Готово" : root.selected == 0 ? "Слушать бесплатно" : "Открыть Spotify";
+                    clicked => { if root.checking { root.cancel(); } else { root.submit(); } }
+                }
+            }
+        }
+        if root.busy: TouchArea {
+            y: header.y + header.height;
+            height: footer.y - self.y;
+        }
+    }
+}
+
+export component LibraryImport inherits Rectangle {
+    in property <int> mode;
+    in property <bool> busy;
+    in property <bool> failed;
+    in property <string> message;
+    private property <string> path;
+    private property <bool> manual;
+    callback close();
+    callback connect();
+    callback load(bool, string);
+    function start(account: bool) {
+        if root.busy { return; }
+        root.load(account, account || !root.manual ? "" : root.path);
+    }
+    background: #05040bb0;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        width: min(558px, parent.width - 48px);
+        height: body.preferred-height;
+        background: Theme.surface;
+        border-width: 1px; border-color: Theme.line-2;
+        border-radius: 24px;
+        drop-shadow-color: #00000066; drop-shadow-blur: 24px;
+        TouchArea {}
+        body := VerticalLayout {
+            padding: 26px; spacing: 15px;
+            HorizontalLayout {
+                height: 36px; spacing: 10px;
+                VerticalLayout { alignment: center; Icon { name: "import"; size: 25px; ink: Theme.accent-ink; } }
+                Text { text: "Импорт медиатеки"; font-size: 24px; font-family: Fonts.display; color: Theme.text-1; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                IconButton { tooltip: "Закрыть"; icon: "close"; clicked => { root.close(); } }
+            }
+            Text {
+                text: "Любимые треки и плейлисты сохраняются в Tonearm и остаются с вами при смене режима.";
+                color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+            }
+            Rectangle {
+                height: from-file.preferred-height;
+                background: Theme.hover; border-radius: 16px;
+                border-width: 1px; border-color: Theme.line-2;
+                from-file := VerticalLayout {
+                    padding: 16px; spacing: 12px;
+                    Text { text: "Spotify и другие сервисы"; font-weight: 700; font-size: 17px; color: Theme.text-1; }
+                    Caption { text: "Архив ZIP или файлы YourLibrary.json и Playlist*.json из Spotify. Для других сервисов — CSV с колонками Title и Artist."; wrap: word-wrap; }
+                    if root.manual: Field { label: "Путь к файлу"; placeholder: "~/Загрузки/YourLibrary.json"; locked: root.busy; value <=> root.path; submit => { root.start(false); } }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Button { icon: "folder"; kind: ButtonKind.primary; text: root.manual ? "Импортировать" : "Выбрать файлы"; clicked => { root.start(false); } }
+                        Button { kind: ButtonKind.ghost; text: root.manual ? "Выбрать в окне" : "Ввести путь"; clicked => { if !root.busy { root.manual = !root.manual; } } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    spacing: 4px; horizontal-stretch: 1;
+                    Text { text: root.mode == 0 ? "Из аккаунта" : root.mode == 1 ? "Из Spotify" : "Из Navidrome"; font-weight: 700; font-size: 16px; color: Theme.text-1; }
+                    Caption { text: root.mode == 0 ? "Подключите Spotify или Navidrome в меню режимов." : "Скопировать любимые треки и плейлисты. Оригиналы останутся без изменений."; wrap: word-wrap; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button { text: root.mode == 0 ? "Выбрать режим" : "Импортировать"; clicked => { if !root.busy { if root.mode == 0 { root.connect(); } else { root.start(true); } } } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            Text {
+                color: root.failed ? Theme.danger : root.message != "" ? Theme.accent-ink : Theme.text-2;
+                text: root.message != "" ? root.message : "Импортируются названия и данные треков. Доступность музыки зависит от выбранного источника.";
+                font-size: 13px; wrap: word-wrap;
+            }
+        }
+    }
+}

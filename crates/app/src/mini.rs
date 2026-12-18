@@ -50,6 +50,7 @@ fn open(main: &AppWindow) {
         }
     };
     mini.on_toggle_play(on_main(|w| w.invoke_toggle_play()));
+    mini.on_toggle_glass(on_main(|w| w.invoke_select_style(!w.get_liquid_glass())));
     mini.on_next(on_main(|w| w.invoke_next()));
     mini.on_prev(on_main(|w| w.invoke_prev()));
     mini.on_close_mini(on_main(close));
@@ -131,6 +132,9 @@ fn copy_state(main: &AppWindow, mini: &MiniPlayer) {
     mini.set_duration_ms(main.get_duration_ms());
     // Globals belong to each window: carry the theme over.
     let (from, to) = (Theme::get(main), Theme::get(mini));
+    to.set_glass(from.get_glass());
+    to.set_dense(from.get_dense());
+    to.set_frost(from.get_frost());
     to.set_bg(from.get_bg());
     to.set_sidebar(from.get_sidebar());
     to.set_surface(from.get_surface());
@@ -141,8 +145,8 @@ fn copy_state(main: &AppWindow, mini: &MiniPlayer) {
     to.set_line(from.get_line());
     to.set_line_2(from.get_line_2());
     to.set_text_1(from.get_text_1());
-    to.set_text_2(from.get_text_2());
-    to.set_text_3(from.get_text_3());
+    to.set_muted(from.get_muted());
+    to.set_subtle(from.get_subtle());
     to.set_danger(from.get_danger());
     to.set_light(from.get_light());
     to.set_accent(from.get_accent());

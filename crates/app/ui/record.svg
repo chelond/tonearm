@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="600" height="600">
+  <defs>
+    <linearGradient id="rim" x2=".6" y2="1">
+      <stop stop-color="#f8ece0"/><stop offset=".23" stop-color="#41404a"/>
+      <stop offset=".44" stop-color="#100f18"/><stop offset=".68" stop-color="#aaa2a0"/>
+      <stop offset=".84" stop-color="#24212a"/><stop offset="1" stop-color="#c1b6ac"/>
+    </linearGradient>
+    <radialGradient id="groove" gradientUnits="userSpaceOnUse" cx="300" cy="300" r="5" spreadMethod="repeat">
+      <stop stop-color="#060611"/><stop offset=".32" stop-color="#2a2934"/>
+      <stop offset=".53" stop-color="#12121c"/><stop offset=".92" stop-color="#100e17"/>
+      <stop offset="1" stop-color="#07070e"/>
+    </radialGradient>
+    <linearGradient id="glint" x1=".13" y1=".15" x2=".82" y2=".88">
+      <stop stop-color="#02030d" stop-opacity=".85"/>
+      <stop offset=".34" stop-color="#03030c" stop-opacity=".3"/>
+      <stop offset=".42" stop-color="#d8e6ff" stop-opacity=".15"/>
+      <stop offset=".47" stop-color="#f9feff" stop-opacity=".31"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".21"/>
+      <stop offset=".58" stop-color="#f9cbbc" stop-opacity=".03"/>
+      <stop offset=".7" stop-color="#010109" stop-opacity=".55"/>
+      <stop offset=".96" stop-color="#1b141b" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".14"/>
+    </linearGradient>
+    <radialGradient id="shade">
+      <stop offset=".33" stop-color="#090611" stop-opacity=".88"/>
+      <stop offset=".77" stop-color="#090611" stop-opacity="0"/>
+      <stop offset=".99" stop-color="#0b0810" stop-opacity=".23"/>
+      <stop offset="1" stop-color="#000" stop-opacity=".81"/>
+    </radialGradient>
+    <clipPath id="label"><circle cx="300" cy="300" r="96"/></clipPath>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#ffc492"/><stop offset=".6" stop-color="#fc6c3e"/><stop offset="1" stop-color="#c33532"/>
+    </linearGradient>
+  </defs>
+  <circle cx="300" cy="300" r="298" fill="#121017" stroke="url(#rim)" stroke-width="3"/>
+  <circle cx="300" cy="300" r="290" fill="url(#groove)" stroke="#464348" stroke-width="1.5"/>
+  <g fill="none" stroke="#08070c" stroke-width="5">
+    <circle cx="300" cy="300" r="252"/><circle cx="300" cy="300" r="207"/>
+    <circle cx="300" cy="300" r="167"/><circle cx="300" cy="300" r="132"/>
+  </g>
+  <g fill="none" stroke="#8e888a" stroke-width="1" opacity=".54">
+    <circle cx="300" cy="300" r="254"/><circle cx="300" cy="300" r="209"/>
+    <circle cx="300" cy="300" r="169"/><circle cx="300" cy="300" r="134"/>
+  </g>
+  <circle cx="300" cy="300" r="292" fill="url(#glint)"/>
+  <circle cx="300" cy="300" r="293" fill="url(#shade)"/>
+  <circle cx="300" cy="300" r="115" fill="#100e15" stroke="#55545d" stroke-width="1"/>
+  <circle cx="300" cy="300" r="104" fill="#100e15" stroke="#514850" stroke-width="1.5"/>
+  <g clip-path="url(#label)">
+    <path d="M200 200H400V400H200Z" fill="url(#paper)"/>
+    <circle cx="300" cy="308" r="42" fill="#ffe4a6"/>
+    <path fill="#ed4931" d="M200 294L245 309 270 295 288 311 314 298 340 311 372 284 405 300V410H200Z"/>
+    <path fill="#a92631" d="M200 310L235 290 255 307 272 319 294 314 337 319 364 298 405 305V410H200Z"/>
+    <path fill="#581d31" d="M200 305L245 323 267 314 291 327 328 315 351 325 398 293V410H200Z"/>
+    <path fill="#2c1425" d="M200 318Q258 318 300 346T400 312V410H200Z"/>
+    <path d="M204 285H396M204 288H396M204 291H396" stroke="#ff9e63" stroke-width="1" opacity=".65"/>
+    <circle cx="300" cy="300" r="88" fill="none" stroke="#3b1921" stroke-width="1.3" opacity=".46"/>
+  </g>
+  <circle cx="300" cy="300" r="11" fill="#261523"/>
+  <circle cx="300" cy="299" r="8" fill="url(#rim)" stroke="#ccc" stroke-width="1"/>
+</svg>

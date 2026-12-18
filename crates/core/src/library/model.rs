@@ -1,8 +1,8 @@
 //! Data the library shows. Plain types, no librespot or JSON details leak to the UI.
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct TrackItem {
-    /// `spotify:track:…`
+    /// Stable source ID or a local file URI.
     pub uri: String,
     pub title: String,
     pub artists: String,
@@ -12,7 +12,7 @@ pub struct TrackItem {
     pub album_uri: Option<String>,
     pub duration_ms: u32,
     pub explicit: bool,
-    /// Local files and region-blocked tracks cannot be played.
+    /// Whether a playback engine can open the item.
     pub playable: bool,
     /// Disc and track number for album sleeves (A1, B3…).
     pub disc_number: u32,
@@ -31,7 +31,7 @@ pub struct PlaylistSummary {
     pub image_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CollectionKind {
     Liked,
     Playlist,
@@ -40,7 +40,7 @@ pub enum CollectionKind {
 }
 
 /// An item of the home grid or an artist discography.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tile {
     pub uri: String,
     pub kind: CollectionKind,

@@ -22,7 +22,7 @@ librespot-core = { version = "0.8.0", default-features = false, features = ["rus
 librespot-oauth = { version = "0.8.0", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-protocol = "0.8.0"
 librespot-metadata = { version = "0.8.0", default-features = false, features = ["rustls-tls-native-roots"] }
-# rodio/cpal come from here (rodio 0.21, cpal 0.16); do not add them directly.
+# Both playback engines use the same rodio and cpal versions.
 librespot-playback = { version = "0.8.0", default-features = false, features = ["rodio-backend", "rustls-tls-native-roots"] }
 # v1 feature: Secret Service over zbus (pure Rust) on Linux, Credential Manager on Windows.
 keyring = "4.2"
@@ -40,8 +40,8 @@ rand = "0.9"
 toml = "1"
 # Same version librespot uses through rodio; only to list output devices.
 cpal = "0.16"
-# Software renderer by default: ~20 MB RSS vs ~140 MB with the OpenGL (femtovg) renderer.
-# femtovg stays compiled in so it can be tried with SLINT_BACKEND=winit-femtovg.
+# Use winit's accelerated renderer where available. Keep software fallback for
+# systems without GPU acceleration and for deterministic UI tests.
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg", "accessibility", "compat-1-2", "raw-window-handle-06", "unstable-winit-030"] }
 slint-build = "1.19"
 # MPRIS over zbus (pure Rust, no libdbus) on Linux, SMTC on Windows.

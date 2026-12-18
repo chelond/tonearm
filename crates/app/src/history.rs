@@ -50,14 +50,6 @@ pub struct Entry {
     pub context: Context,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct QueuedTrack {
-    pub uri: String,
-    pub title: String,
-    pub artists: String,
-    pub duration_ms: u32,
-}
-
 /// The session to continue at the next start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Resume {
@@ -69,7 +61,10 @@ pub struct Resume {
     pub duration_ms: u32,
     pub position_ms: u32,
     /// The queue context and where the track is in it.
-    pub items: Vec<QueuedTrack>,
+    pub items: tonearm_player::QueueContext,
+    /// Some(discover) only for the rolling mix. Older saves are plain queues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave: Option<bool>,
     pub start: usize,
     pub context: Context,
 }
@@ -93,7 +88,8 @@ pub struct Stats {
 }
 
 fn path(name: &str) -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "tonearm").map(|d| d.data_dir().join(name))
+    directories::ProjectDirs::from("", "", "tonearm")
+        .map(|d| d.data_dir().join(crate::modes::profile()).join(name))
 }
 
 /// Appends one JSON line. If an earlier write was cut off mid-line (crash, full disk), the
@@ -521,6 +517,22 @@ mod tests {
         log.seed(&[entry("t1", "A", 1_780_315_200, "")]);
         assert!(!dir.path().join("plays.seeding").exists());
         assert_eq!(log.read_year(2026).len(), 1);
+    }
+
+    #[test]
+    fn old_queue_files_load_and_snapshots_share_their_tracks() {
+        let resume: Resume = serde_json::from_value(serde_json::json!({
+            "uri":"spotify:track:1", "title":"One", "artists":"Band", "album":"Record",
+            "duration_ms":1000, "position_ms":250, "start":0, "context":Context::default(),
+            "items":[{"uri":"spotify:track:1","title":"One","artists":"Band","duration_ms":1000}]
+        }))
+        .unwrap();
+        assert_eq!(resume.items.len(), 1);
+        assert!(resume.items[0].artist_uri.is_none());
+        let next = resume.clone();
+        assert!(std::sync::Arc::ptr_eq(&resume.items, &next.items));
+        let back: Resume = serde_json::from_slice(&serde_json::to_vec(&next).unwrap()).unwrap();
+        assert_eq!(back, resume);
     }
 
     #[test]

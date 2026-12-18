@@ -5307,6 +5307,7 @@ dependencies = [
  "cpal",
  "dasp_sample",
  "num-rational",
+ "symphonia",
 ]
 
 [[package]]
@@ -6773,6 +6774,7 @@ dependencies = [
  "image",
  "open",
  "raw-window-handle",
+ "resvg",
  "serde",
  "serde_json",
  "slint",
@@ -6808,11 +6810,14 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "symphonia",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
+ "url",
+ "zip",
 ]
 
 [[package]]
@@ -6826,6 +6831,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hmac 0.12.1",
+ "http",
  "if-addrs",
  "librespot-core",
  "librespot-metadata",
@@ -6836,14 +6842,18 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "ring",
+ "rodio",
  "serde",
  "serde_json",
  "sha1",
  "tar",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "tonearm-core",
  "tracing",
+ "url",
  "windows-sys 0.61.2",
  "zip",
 ]

@@ -86,6 +86,9 @@ struct Service {
     state: PlaybackState,
     position_ms: u32,
     current_uri: Option<String>,
+    lookup: tokio::task::JoinSet<(Option<QueueItem>, u32, bool)>,
+    // Keep imported row identity for favorites, queue and history.
+    alias: Option<(String, String)>,
     queue: Queue,
     options: AudioOptions,
     /// Settings changed: build a new librespot player before the next track.
@@ -182,6 +185,8 @@ pub async fn run(
         state: PlaybackState::Stopped,
         position_ms: 0,
         current_uri: None,
+        lookup: Default::default(),
+        alias: None,
         queue: Queue::default(),
         options: AudioOptions::default(),
         rebuild: false,
@@ -206,6 +211,15 @@ pub async fn run(
                 }
                 let session = sessions.borrow_and_update().clone();
                 svc.on_session(session).await;
+            }
+            Some(result)=svc.lookup.join_next(), if !svc.lookup.is_empty()=>{
+                if let Ok((Some(item),pos,play))=result{
+                    svc.alias=svc.queue.current().map(|t|(item.uri.clone(),t.uri.clone()));
+                    svc.play_native(&item,pos,play).await;
+                }else{
+                    svc.set_state(PlaybackState::Stopped,0).await;
+                    svc.emit(PlayerEvent::Error("В Spotify нет точного совпадения. Попробуйте другой режим.".into())).await;
+                }
             }
             Some(ev) = recv_opt(&mut svc.ls_events) => svc.handle_ls_event(ev).await,
             Some(ev) = recv_opt(&mut svc.solo.events) => svc.handle_solo_event(ev).await,
@@ -243,7 +257,14 @@ async fn drop_player(player: Arc<Player>) {
 }
 
 impl Service {
-    async fn emit(&self, event: PlayerEvent) {
+    async fn emit(&self, mut event: PlayerEvent) {
+        if let Some((source, original)) = &self.alias {
+            match &mut event {
+                PlayerEvent::Track(t) if &t.uri == source => t.uri.clone_from(original),
+                PlayerEvent::Started(uri) if uri == source => uri.clone_from(original),
+                _ => {}
+            }
+        }
         let _ = self.events.send(event).await;
     }
 
@@ -255,6 +276,10 @@ impl Service {
     }
 
     async fn on_session(&mut self, session: Option<Session>) {
+        if session.is_none() {
+            self.lookup = Default::default();
+            self.alias = None;
+        }
         match (&session, &self.player) {
             (Some(s), Some(player)) => player.set_session(s.clone()),
             (None, Some(player)) => {
@@ -335,7 +360,9 @@ impl Service {
                 }
                 Err(e) => self.emit(PlayerEvent::Error(e.to_string())).await,
             },
+            PlayerCommand::AppendWave { .. } => {}
             PlayerCommand::PlayContext {
+                wave: _,
                 items,
                 start,
                 name,
@@ -352,6 +379,10 @@ impl Service {
                 if let Some(item) = self.queue.current().cloned() {
                     self.play_item_at(&item, position_ms, true).await;
                 }
+                self.emit_queue().await;
+            }
+            PlayerCommand::ExtendContext { previous, items } => {
+                self.queue.extend_context(&previous, items);
                 self.emit_queue().await;
             }
             PlayerCommand::Next => {
@@ -395,6 +426,9 @@ impl Service {
                     // Applies from the next loaded track; a paused track keeps its player.
                     self.rebuild = self.player.is_some();
                 }
+            }
+            PlayerCommand::Pause | PlayerCommand::TogglePlay if !self.lookup.is_empty() => {
+                self.stop().await
             }
             PlayerCommand::Pause if self.solo.handle.is_some() => {
                 if self.state == PlaybackState::Playing {
@@ -509,6 +543,7 @@ impl Service {
     }
 
     async fn stop(&mut self) {
+        self.lookup = Default::default();
         self.solo.deferred_load = false;
         if self.solo.handle.is_some() {
             self.solo_send(json!({"command": "pause"}));
@@ -546,6 +581,52 @@ impl Service {
     }
 
     async fn play_item_at(&mut self, item: &QueueItem, position_ms: u32, start_playing: bool) {
+        self.lookup = Default::default();
+        self.alias = None;
+        if item.uri.starts_with("spotify:") {
+            self.play_native(item, position_ms, start_playing).await;
+            return;
+        }
+        self.stop().await;
+        if item.uri.starts_with("file:") {
+            self.emit(PlayerEvent::Error(
+                "Для файлов с компьютера выберите режим без аккаунта.".into(),
+            ))
+            .await;
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.emit(PlayerEvent::Error("Сначала войдите в Spotify".into()))
+                .await;
+            return;
+        };
+        self.show_picked(item).await;
+        self.set_state(PlaybackState::Loading, position_ms).await;
+        let mut item = item.clone();
+        self.lookup.spawn(async move {
+            let found = tokio::time::timeout(
+                Duration::from_secs(12),
+                tonearm_core::library::recording(
+                    &session,
+                    &item.title,
+                    &item.artists,
+                    item.duration_ms,
+                ),
+            )
+            .await
+            .ok()
+            .flatten();
+            let matched = found.map(|t| {
+                item.uri = t.uri;
+                item.duration_ms = t.duration_ms;
+                item.cover_url = t.image_url.or(item.cover_url);
+                item
+            });
+            (matched, position_ms, start_playing)
+        });
+    }
+
+    async fn play_native(&mut self, item: &QueueItem, position_ms: u32, start_playing: bool) {
         self.solo.deferred_load = self.solo.handle.is_some() && !start_playing;
         if self.solo.deferred_load {
             self.solo.awaiting = None;
@@ -610,6 +691,9 @@ impl Service {
     }
 
     async fn handle_ls_event(&mut self, ev: LsEvent) {
+        if !self.lookup.is_empty() {
+            return;
+        }
         if let LsEvent::PlayRequestIdChanged { play_request_id } = ev {
             self.request_id = Some(play_request_id);
             return;
@@ -1210,7 +1294,7 @@ mod tests {
             title: format!("Трек {n}"),
             artists: "Исполнитель".into(),
             duration_ms: 200_000,
-            cover_url: None,
+            ..QueueItem::default()
         }
     }
 
@@ -1249,6 +1333,8 @@ mod tests {
             state: PlaybackState::Stopped,
             position_ms: 0,
             current_uri: None,
+            lookup: Default::default(),
+            alias: None,
             queue: Queue::default(),
             options: AudioOptions::default(),
             rebuild: false,
@@ -1270,6 +1356,7 @@ mod tests {
         async fn play_context(&mut self, n: u32, start: usize) {
             self.svc
                 .handle_command(PlayerCommand::PlayContext {
+                    wave: None,
                     items: (0..n).map(item).collect(),
                     start,
                     name: "Плейлист".into(),
@@ -1487,7 +1574,8 @@ mod tests {
         let mut r = rig();
         r.svc
             .handle_command(PlayerCommand::PlayContext {
-                items: vec![item(0)],
+                wave: None,
+                items: vec![item(0)].into(),
                 start: 0,
                 name: String::new(),
                 shuffle: None,

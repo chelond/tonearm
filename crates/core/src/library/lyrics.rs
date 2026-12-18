@@ -556,6 +556,36 @@ fn best_search_hit(json: &serde_json::Value, duration_ms: u32) -> Option<&serde_
         })
 }
 
+pub(crate) async fn independent(
+    uri: &str,
+    title: &str,
+    artist: &str,
+    duration_ms: u32,
+    words: bool,
+) -> Option<Lyrics> {
+    let mut found = if uri.starts_with("file:") {
+        let uri = uri.to_owned();
+        let data = tokio::task::spawn_blocking(move || crate::catalog::files::sidecar(&uri))
+            .await
+            .ok()??;
+        let mut lyrics = parse_lrclib(
+            &serde_json::json!({"syncedLyrics":data.trim_start_matches('\u{feff}'),"plainLyrics":data}),
+        )?;
+        lyrics.provider = "LRC".into();
+        lyrics
+    } else {
+        lrclib(title, artist, duration_ms).await?
+    };
+    if !words {
+        for line in &mut found.lines {
+            line.words.clear();
+        }
+        found.word_synced = false;
+    }
+    fill_timings(&mut found.lines, duration_ms, words);
+    Some(found)
+}
+
 fn parse_lrclib(json: &serde_json::Value) -> Option<Lyrics> {
     if let Some(lrc) = json["syncedLyrics"].as_str().filter(|s| !s.is_empty()) {
         let lines = parse_lrc(lrc);

@@ -18,13 +18,29 @@ export global Theme {
     in-out property <color> line: #FFFFFF12;
     in-out property <color> line-2: #FFFFFF26;
     in-out property <color> text-1: #F4F4F6;
-    in-out property <color> text-2: #A6A6B0;
-    in-out property <color> text-3: #6E6E78;
+    in-out property <color> muted: #A6A6B0;
+    in-out property <color> subtle: #85858F;
+    // The material is a separate choice from the user's colour palette.
+    // Text on translucent panes needs more contrast than text on a solid fill.
+    in-out property <bool> glass;
+    in-out property <bool> dense;
+    in-out property <image> field;
+    in-out property <image> frost;
+    out property <color> text-2: glass ? text-1.with-alpha(0.86) : muted;
+    out property <color> text-3: glass ? text-1.with-alpha(0.73) : subtle;
+    out property <color> film: light ? #ffffff60 : #ffffff10;
+    out property <color> edge: light ? #ffffffbb : #ffffff2a;
+    out property <color> rim: light ? #ffffffeb : #ffffff66;
+    out property <color> card: glass ? (dense ? surface.with-alpha(0.82) : film) : surface;
+    out property <brush> bevel: @linear-gradient(138deg, rim 0%, edge 32%, #ffffff15 56%, edge 83%, rim 100%);
     in-out property <color> danger: #FF5A5F;
     // Light theme: a few overlays (scrims, shadows) soften.
     in-out property <bool> light: false;
     // Set from Rust: the playing cover's colour and the open page's cover colour.
     in-out property <color> accent: #FF6A3D;
+    // Cover colours can be quite dark against the blue glass. Keep the
+    // original colour on filled buttons and add contrast to text and icons.
+    out property <color> accent-ink: glass ? accent.mix(text-1, light ? 0.79 : 0.5) : accent;
     in-out property <color> page-accent: #4A4A58;
     in-out property <color> on-accent: #0E0E11;
     out property <duration> fast: 120ms;
@@ -66,8 +82,18 @@ export global Layout {
     out property <length> queue-width: 340px;
     out property <length> row-height: 52px;
     out property <length> page-x: 32px;
-    out property <length> radius: 10px;
-    out property <length> radius-s: 6px;
+    out property <length> radius: Theme.glass ? 18px : 10px;
+    out property <length> radius-s: Theme.glass ? 11px : 6px;
+}
+
+export global Fmt {
+    // "1:24"
+    pure public function clock(ms: int) -> string {
+        let total = floor(max(0, ms) / 1000);
+        let m = floor(total / 60);
+        let s = Math.mod(total, 60);
+        return m + ":" + (s < 10 ? "0" : "") + s;
+    }
 }
 
 // Small grey caption ("ПЛЕЙЛИСТЫ" style labels are gone: sentence case reads easier).
@@ -100,6 +126,12 @@ export component Icon inherits Path {
     stroke: filled ? transparent : ink;
     stroke-width: filled ? 0px : 2px * size / 24px;
     commands: name == "home" ? "M3 10.5 L12 3 L21 10.5 L21 20 L15 20 L15 14 L9 14 L9 20 L3 20 Z"
+        : name == "drop" ? "M12 2 C10 6 4.5 10 4.5 14 A7.5 7.5 0 1 0 19.5 14 C19.5 10 14 6 12 2 Z M8 14 A4 4 0 0 0 12 18"
+        : name == "disc" ? "M2.5 12 A9.5 9.5 0 1 0 21.5 12 A9.5 9.5 0 1 0 2.5 12 Z M9.3 12 A2.7 2.7 0 1 0 14.7 12 A2.7 2.7 0 1 0 9.3 12 Z M6 12 A6 6 0 0 1 12 6 M18 12 A6 6 0 0 1 12 18"
+        : name == "import" ? "M12 3 L12 15 M7 10 L12 15 L17 10 M3 15 L3 19 Q3 21 5 21 L19 21 Q21 21 21 19 L21 15"
+        : name == "folder" ? "M3 6 Q3 4 5 4 L10 4 L13 7 L19 7 Q21 7 21 9 L21 18 Q21 20 19 20 L5 20 Q3 20 3 18 Z"
+        : name == "music" ? "M9 17 L9 6 L20 4 L20 15 M9 17 A3 3 0 1 1 3 17 A3 3 0 1 1 9 17 M20 15 A3 3 0 1 1 14 15 A3 3 0 1 1 20 15"
+        : name == "refresh" ? "M4 10 A8 8 0 0 1 18 7 L21 10 M21 4 L21 10 L15 10 M20 14 A8 8 0 0 1 6 17 L3 14 M3 20 L3 14 L9 14"
         : name == "search" ? "M4 11 A7 7 0 1 0 18 11 A7 7 0 1 0 4 11 Z M16 16 L21 21"
         : name == "library" ? "M5 4 L5 20 M10 4 L10 20 M14.5 4.5 L19 19.5"
         : name == "stats" ? "M5 20 L5 12 M12 20 L12 4 M19 20 L19 9"
@@ -128,7 +160,8 @@ export component Icon inherits Path {
         : name == "clock" ? "M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 Z M12 7 L12 12 L15.5 14"
         : name == "plus" ? "M12 5 L12 19 M5 12 L19 12"
         : name == "down" ? "M6 9 L12 15 L18 9"
-        : name == "dots" ? "M5 12 L5.5 12 M11.75 12 L12.25 12 M18.5 12 L19 12"
+        : name == "up" ? "M6 15 L12 9 L18 15"
+        : name == "dots" ? "M4 12 A0.9 0.9 0 1 1 5.8 12 A0.9 0.9 0 1 1 4 12 M11 12 A0.9 0.9 0 1 1 12.8 12 A0.9 0.9 0 1 1 11 12 M18 12 A0.9 0.9 0 1 1 19.8 12 A0.9 0.9 0 1 1 18 12"
         : name == "sparkle" ? "M12 3 L13.8 10.2 L21 12 L13.8 13.8 L12 21 L10.2 13.8 L3 12 L10.2 10.2 Z"
         : name == "link" ? "M10 14 L14 10 M8.5 11.5 L6.5 13.5 A3.5 3.5 0 0 0 11.5 18.5 L13.5 16.5 M15.5 12.5 L17.5 10.5 A3.5 3.5 0 0 0 12.5 5.5 L10.5 7.5"
         : name == "user" ? "M16 8 A4 4 0 1 0 8 8 A4 4 0 1 0 16 8 Z M4 21 A8 8 0 0 1 20 21"
@@ -144,25 +177,45 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> badge;          // "1" on repeat-one
     in property <string> tooltip;
+    accessible-role: button;
+    accessible-label: root.tooltip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.tooltip}"); }
     callback clicked();
     width: 36px;
     height: 36px;
     border-radius: self.height / 2;
     background: touch.pressed ? Theme.pressed : touch.has-hover && root.enabled ? Theme.hover : transparent;
     animate background { duration: Theme.fast; }
+    private property <float> favorite: root.icon == "heart-fill" ? 1 : 0;
+    animate favorite { duration: 340ms; easing: ease-out; }
+    if root.icon == "heart-fill" && root.favorite < 1: Rectangle {
+        for i in 8: Rectangle {
+            private property <angle> angle: i * 45deg + 22.5deg;
+            private property <length> distance: root.icon-size * (0.32 + root.favorite * 0.84);
+            x: (parent.width - self.width) / 2 + self.distance * Math.cos(self.angle);
+            y: (parent.height - self.height) / 2 + self.distance * Math.sin(self.angle);
+            width: 3.5px * (1 - root.favorite * 0.8);
+            height: self.width;
+            border-radius: self.width / 2;
+            background: Theme.accent-ink.with-alpha(1 - root.favorite * root.favorite);
+        }
+    }
     Icon {
+        private property <float> press: touch.pressed ? 0.82 : 1;
+        animate press { duration: 140ms; easing: ease-out; }
         name: root.icon;
-        size: touch.pressed ? root.icon-size * 0.82 : root.icon-size;
-        animate size { duration: 140ms; easing: ease-out; }
-        ink: !root.enabled ? Theme.text-3 : root.active ? Theme.accent : touch.has-hover ? Theme.text-1 : Theme.text-2;
+        size: root.icon-size * self.press * (1 + 0.32 * Math.sin(root.favorite * 180deg));
+        ink: !root.enabled ? Theme.text-3 : root.active ? Theme.accent-ink : touch.has-hover ? Theme.text-1 : Theme.text-2;
         animate ink { duration: Theme.fast; }
     }
-    if root.active && root.badge == "": Rectangle {
+    if root.active && root.badge == "" && root.icon != "heart-fill": Rectangle {
         y: root.height - 5px;
         width: 4px;
         height: 4px;
         border-radius: 2px;
-        background: Theme.accent;
+        background: Theme.accent-ink;
     }
     if root.badge != "": Rectangle {
         x: root.width - 14px;
@@ -187,8 +240,13 @@ export component PlayButton inherits Rectangle {
     in property <color> fill: Theme.accent;
     in property <color> ink: Theme.on-accent;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.playing ? "Пауза" : "Слушать";
+    accessible-action-default => { root.clicked(); }
     width: size;
     height: size;
+    private property <float> pause-weight: root.playing ? 1 : 0;
+    animate pause-weight { duration: 200ms; easing: ease-in-out; }
     // The disc grows a little under the mouse and gives in when pressed (no transforms in the
     // software renderer, so the size itself is animated).
     Rectangle {
@@ -196,13 +254,28 @@ export component PlayButton inherits Rectangle {
         height: self.width;
         border-radius: self.width / 2;
         background: touch.pressed ? root.fill.darker(0.2) : touch.has-hover ? root.fill.brighter(0.12) : root.fill;
+        border-width: Theme.glass ? 1px : 0px;
+        border-color: Theme.bevel;
+        if Theme.glass: Rectangle {
+            border-radius: self.height / 2;
+            background: @linear-gradient(160deg, #ffffff4d 0%, #ffffff00 48%, #0000000a 85%, #ffffff24 100%);
+        }
         animate width { duration: 180ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
         animate background { duration: Theme.fast; }
-        Icon {
-            name: root.playing ? "pause" : "play";
-            size: root.size * 0.42;
+        if root.pause-weight < 1: Icon {
+            name: "play";
+            size: root.size * (0.42 - 0.18 * root.pause-weight);
             ink: root.ink;
-            x: (parent.width - self.width) / 2 + (root.playing ? 0px : root.size * 0.02);
+            opacity: 1 - root.pause-weight;
+            x: (parent.width - self.width) / 2 + root.size * 0.02;
+            transform-rotation: root.pause-weight * 42deg;
+        }
+        if root.pause-weight > 0: Icon {
+            name: "pause";
+            size: root.size * (0.24 + 0.18 * root.pause-weight);
+            ink: root.ink;
+            opacity: root.pause-weight;
+            transform-rotation: (root.pause-weight - 1) * 42deg;
         }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -215,14 +288,18 @@ export component Button inherits Rectangle {
     in property <string> text;
     in property <string> icon;
     in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <bool> on-photo;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     height: 38px;
     min-width: row.preferred-width + 32px;
     border-radius: self.height / 2;
-    border-width: kind == ButtonKind.secondary ? 1px : 0px;
-    border-color: touch.has-hover ? Theme.text-2 : Theme.line-2;
-    background: kind == ButtonKind.primary ? (touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.brighter(0.1) : Theme.accent)
-        : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    border-width: kind == ButtonKind.secondary || (Theme.glass && kind == ButtonKind.primary) ? 1px : 0px;
+    border-color: self.on-photo ? (touch.has-hover ? #FFFFFF : #FFFFFF66) : touch.has-hover ? Theme.text-2 : Theme.glass ? Theme.bevel : Theme.line-2;
+    background: self.on-photo ? (touch.has-hover ? #FFFFFF30 : #00000024) : kind == ButtonKind.primary ? (touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.brighter(0.1) : Theme.accent)
+        : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.selected : Theme.glass && kind == ButtonKind.secondary ? Theme.film : transparent;
     animate background, border-color { duration: Theme.fast; }
     row := HorizontalLayout {
         alignment: center;
@@ -232,7 +309,7 @@ export component Button inherits Rectangle {
             Icon {
                 name: root.icon;
                 size: 16px;
-                ink: root.kind == ButtonKind.primary ? Theme.on-accent : root.kind == ButtonKind.danger ? Theme.danger : Theme.text-1;
+                ink: root.on-photo ? #FFFFFF : root.kind == ButtonKind.primary ? Theme.on-accent : root.kind == ButtonKind.danger ? Theme.danger : Theme.text-1;
             }
         }
         Text {
@@ -240,7 +317,7 @@ export component Button inherits Rectangle {
             font-size: 14px;
             font-weight: 600;
             vertical-alignment: center;
-            color: root.kind == ButtonKind.primary ? Theme.on-accent
+            color: root.on-photo ? #FFFFFF : root.kind == ButtonKind.primary ? Theme.on-accent
                 : root.kind == ButtonKind.danger ? Theme.danger
                 : root.kind == ButtonKind.ghost ? Theme.text-2 : Theme.text-1;
         }
@@ -256,7 +333,9 @@ export component Segmented inherits Rectangle {
     height: 34px;
     width: row.preferred-width + 6px;
     border-radius: self.height / 2;
-    background: Theme.surface-2;
+    background: Theme.glass ? Theme.bg.with-alpha(0.32) : Theme.surface-2;
+    border-width: Theme.glass ? 1px : 0px;
+    border-color: Theme.edge;
     row := HorizontalLayout {
         padding: 3px;
         spacing: 2px;
@@ -312,7 +391,8 @@ export component Toggle inherits Rectangle {
 // Slim slider (progress, volume). Thickens and shows a knob on hover; drag or click to set.
 export component Slider inherits Rectangle {
     in property <float> value;           // 0..1
-    in property <bool> smooth;           // animate the fill between updates (playback progress)
+    in property <int> duration-ms;
+    in property <bool> volume;
     in property <color> fill: Theme.text-1;
     callback committed(float);
     callback moving(float);
@@ -321,10 +401,10 @@ export component Slider inherits Rectangle {
     // of snapping back to the old position for a moment.
     property <float> hold: -1;
     property <bool> hot: touch.has-hover || self.drag >= 0;
-    property <float> shown: self.drag >= 0 ? self.drag
+    private property <float> hover-value: self.drag >= 0 ? self.drag : clamp(touch.mouse-x / max(1px, root.width), 0, 1);
+    out property <float> shown: self.drag >= 0 ? self.drag
         : self.hold >= 0 ? self.hold
         : max(0, min(1, self.value));
-    property <bool> glide: root.smooth && root.drag < 0 && root.hold < 0;
     changed value => {
         if root.hold >= 0 && abs(root.value - root.hold) < 0.02 {
             root.hold = -1;
@@ -347,7 +427,6 @@ export component Slider inherits Rectangle {
             width: parent.width * root.shown;
             border-radius: parent.border-radius;
             background: root.hot ? Theme.accent : root.fill;
-            animate width { duration: root.glide ? 1000ms : 0ms; easing: linear; }
         }
     }
     Rectangle {
@@ -356,9 +435,24 @@ export component Slider inherits Rectangle {
         width: root.hot ? 14px : 0px;
         height: self.width;
         border-radius: self.width / 2;
-        background: #FFFFFF;
+        background: Theme.text-1;
         animate width { duration: Theme.fast; }
-        animate x { duration: root.glide ? 1000ms : 0ms; easing: linear; }
+    }
+    if root.hot && (root.duration-ms > 0 || root.volume): Rectangle {
+        private property <int> seconds: floor(root.duration-ms * root.hover-value / 1000);
+        private property <int> rest: Math.mod(seconds, 60);
+        x: clamp(root.hover-value * root.width - self.width / 2, 0px, max(0px, root.width - self.width));
+        y: -28px;
+        width: label.preferred-width + 20px;
+        height: 25px;
+        border-radius: 12.5px;
+        background: Theme.text-1;
+        label := Text {
+            text: root.volume ? round(root.shown * 100) + "%" : floor(parent.seconds / 60) + ":" + (parent.rest < 10 ? "0" : "") + parent.rest;
+            color: Theme.bg;
+            font-size: 12px;
+            font-family: Fonts.mono;
+        }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -404,6 +498,7 @@ export component Cover inherits Rectangle {
     Image {
         width: parent.width;
         height: parent.height;
+        image-rendering: smooth;
         source: root.source;
         image-fit: cover;
         opacity: root.loaded ? 1 : 0;
@@ -414,10 +509,15 @@ export component Cover inherits Rectangle {
 // Three bouncing bars on the playing row; still while paused.
 export component Equalizer inherits Rectangle {
     in property <bool> running;
-    in property <color> ink: Theme.accent;
+    in property <color> ink: Theme.accent-ink;
     width: 14px;
     height: 14px;
-    property <float> t: self.running ? animation-tick() / 1ms : 0;
+    private property <int> t;
+    Timer {
+        interval: 80ms;
+        running: root.running;
+        triggered => { root.t = Math.mod(root.t + 80, 1000000); }
+    }
     for i in 3: Rectangle {
         x: i * 5px;
         width: 3px;
@@ -433,10 +533,14 @@ export enum RowState { normal, playing, unavailable }
 
 // Track row: number / equalizer · cover? · title + artist · album · duration.
 export component TrackRow inherits Rectangle {
+    in property <string> provider;
     in property <string> code;
     in property <string> title;
     in property <string> artist;
     in property <string> album;
+    in property <string> artist-uri;
+    in property <string> album-uri;
+    callback open(int, string);
     in property <string> duration;
     in property <image> image;
     in property <bool> has-image;
@@ -446,6 +550,9 @@ export component TrackRow inherits Rectangle {
     in property <RowState> state: RowState.normal;
     // Navigation lists open on a single click; track lists play on double click.
     in property <bool> single-click;
+    in property <bool> actions;
+    in property <bool> liked;
+    callback favorite();
     in property <length> inset: 8px;     // side margin of the hover background
     callback play();
     callback context-menu(Point);
@@ -458,13 +565,13 @@ export component TrackRow inherits Rectangle {
         x: root.inset;
         width: root.width - 2 * root.inset;
         border-radius: Layout.radius-s;
-        background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+        background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : root.is-playing ? Theme.accent.with-alpha(Theme.glass ? 0.13 : 0.075) : transparent;
         animate background { duration: Theme.fast; }
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { if root.single-click { root.play(); } }
+        clicked => { if root.single-click && root.state != RowState.unavailable { root.play(); } }
         double-clicked => { if !root.single-click && root.state != RowState.unavailable { root.play(); } }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
@@ -477,7 +584,7 @@ export component TrackRow inherits Rectangle {
         padding-left: root.inset + 12px;
         padding-right: root.inset + 16px;
         spacing: 14px;
-        Rectangle {
+        if !root.actions || !root.show-image: Rectangle {
             width: 28px;
             if root.is-playing: Equalizer { running: root.playing-now; }
             if !root.is-playing && touch.has-hover && !root.single-click: Icon {
@@ -493,47 +600,114 @@ export component TrackRow inherits Rectangle {
             }
         }
         if root.show-image: Cover {
-            width: 38px;
-            height: 38px;
+            width: root.actions ? 46px : 38px;
+            height: self.width;
             y: (parent.height - self.height) / 2;
-            radius: 4px;
+            radius: Theme.glass ? 9px : 6px;
             source: root.image;
             loaded: root.has-image;
             placeholder-icon: "play";
+            if root.actions && (touch.has-hover || root.is-playing): Rectangle {
+                background: #00000073;
+                if root.is-playing: Equalizer { running: root.playing-now; }
+                if !root.is-playing: Icon { name: "play"; size: 20px; ink: #FFFFFF; }
+            }
         }
         VerticalLayout {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 3;
+            // Allocate a fixed share of the row independent of the text
+            // length so all albums start in the same column.
+            min-width: 0px;
+            preferred-width: 0px;
             Text {
                 text: root.title;
                 font-size: 14px;
                 font-weight: 600;
-                color: root.is-playing ? Theme.accent : Theme.text-1;
+                color: root.is-playing ? Theme.accent-ink : Theme.text-1;
                 overflow: elide;
             }
             if root.artist != "": Text {
                 text: root.artist;
                 font-size: 13px;
-                color: Theme.text-2;
+                color: artist-link.enabled && artist-link.has-hover ? Theme.text-1 : Theme.text-2;
                 overflow: elide;
+                artist-link := TouchArea {
+                    enabled: root.artist-uri != "";
+                    x: 0px;
+                    width: min(parent.width, parent.preferred-width + 4px);
+                    mouse-cursor: pointer;
+                    clicked => { root.open(3, root.artist-uri); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                            root.context-menu({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y });
+                        }
+                    }
+                }
             }
         }
-        if root.show-album: Text {
-            horizontal-stretch: 2;
-            text: root.album;
-            font-size: 13px;
-            color: Theme.text-2;
+        if root.provider != "": Text {
+            text: root.provider;
+            font-size: 12px;
+            font-weight: 500;
+            width: 100px;
+            color: Theme.accent-ink;
             vertical-alignment: center;
-            overflow: elide;
+        }
+        if root.show-album: Rectangle {
+            horizontal-stretch: 2;
+            min-width: 0px;
+            preferred-width: 0px;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.album;
+                font-size: 13px;
+                color: album-link.enabled && album-link.has-hover ? Theme.text-1 : Theme.text-2;
+                vertical-alignment: center;
+                overflow: elide;
+                album-link := TouchArea {
+                    enabled: root.album-uri != "";
+                    x: 0px;
+                    height: 24px;
+                    width: min(parent.width, parent.preferred-width + 4px);
+                    mouse-cursor: pointer;
+                    clicked => { root.open(2, root.album-uri); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                            root.context-menu({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y });
+                        }
+                    }
+                }
+            }
+        }
+        if root.actions: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: root.liked ? "heart-fill" : "heart";
+                tooltip: root.liked ? "Убрать из любимых" : "В любимые";
+                active: root.liked;
+                icon-size: 18px;
+                clicked => { root.favorite(); }
+            }
         }
         Text {
-            min-width: 48px;
+            min-width: 42px;
             text: root.duration;
             font-size: 13px;
             color: Theme.text-3;
             vertical-alignment: center;
             horizontal-alignment: right;
+        }
+        if root.actions: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: "dots";
+                tooltip: "Действия с треком";
+                icon-size: 20px;
+                clicked => { root.context-menu({x: root.width - 44px, y: root.height - 4px}); }
+            }
         }
     }
 }

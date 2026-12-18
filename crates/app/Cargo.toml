@@ -1,6 +1,6 @@
 [package]
 name = "tonearm"
-description = "Lightweight native desktop client (unofficial)"
+description = "Native music player for local files and online catalogs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,7 +22,7 @@ slint.workspace = true
 image.workspace = true
 souvlaki.workspace = true
 directories.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 # Theme files (already used by tonearm-core for config.toml).
 toml.workspace = true
@@ -44,6 +44,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 tempfile = "3"
 
 [build-dependencies]
+resvg = { version = "0.49", default-features = false }
 slint-build.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]

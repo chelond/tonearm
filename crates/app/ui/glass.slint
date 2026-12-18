@@ -1,0 +1,192 @@
+// Liquid Glass shares the current palette with the classic UI. Window furniture
+// samples the same artwork in window coordinates, even with a docked queue.
+import { Theme, Fonts, Icon, Toggle } from "theme.slint";
+
+export component Backdrop inherits Rectangle {
+    background: @linear-gradient(125deg, #1a708b, #342c66 42%, #734684 68%, #22326a);
+    if Theme.field.width > 0: Image {
+        width: parent.width; height: parent.height;
+        source: Theme.field;
+        image-fit: fill;
+        image-rendering: smooth;
+    }
+    Rectangle {
+        background: @linear-gradient(122deg, Theme.bg.with-alpha(Theme.light ? 0.55 : 0.12), Theme.bg.with-alpha(Theme.light ? 0.38 : 0.08));
+    }
+}
+
+// Lightweight backing during window resizes. A queue overlay needs its
+// own opaque-enough backing since it can cover a scrolling text list.
+export component Pane inherits Rectangle {
+    in property <bool> content;
+    in property <bool> overlay;
+    in property <length> radius: 24px;
+    property <color> tint: content ? Theme.bg : Theme.sidebar;
+    border-radius: root.radius;
+    clip: true;
+    if root.overlay && Theme.frost.width > 0: Image {
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+        source: Theme.frost;
+    }
+    Rectangle {
+        border-radius: root.radius;
+        border-width: 1px;
+        border-color: Theme.bevel;
+        background: root.tint.with-alpha(Theme.dense ? 0.96 : root.overlay ? 0.8 : Theme.light ? 0.76 : 0.68);
+    }
+}
+
+export component GlassButton inherits Rectangle {
+    callback clicked();
+    width: 76px;
+    height: 30px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: Theme.glass ? Theme.bevel : hit.has-hover ? Theme.text-3 : Theme.line-2;
+    background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.line-2
+        : Theme.glass ? @linear-gradient(135deg, #a4efff47, #f8bcff35) : Theme.hover;
+    accessible-role: switch;
+    accessible-label: "Liquid Glass";
+    accessible-checked: Theme.glass;
+    accessible-action-default => { root.clicked(); }
+    Tooltip { text: Theme.glass ? @markdown("Вернуть классический вид  ·  Ctrl+G") : @markdown("Включить Liquid Glass  ·  Ctrl+G"); }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        VerticalLayout { alignment: center; Icon { name: "drop"; size: 15px; ink: Theme.glass || hit.has-hover ? Theme.text-1 : Theme.text-2; } }
+        Text { text: "Glass"; font-size: 13px; font-weight: 600; color: Theme.glass || hit.has-hover ? Theme.text-1 : Theme.text-2; vertical-alignment: center; }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Small, interactive previews use the user's actual colours.
+component StyleCard inherits Rectangle {
+    in property <bool> glass;
+    in property <bool> active: root.glass == Theme.glass;
+    in property <string> label: root.glass ? "Liquid Glass" : "Классический";
+    callback clicked();
+    height: 122px;
+    border-radius: 16px;
+    clip: true;
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
+    background: Theme.bg;
+    if root.glass: Rectangle {
+        background: @linear-gradient(125deg, #1dc9ff 0%, #4f58bc 32%, #4f39af 58%, #db8bb4 93%);
+        if Theme.field.width > 0: Image { width: parent.width; height: parent.height; source: Theme.field; image-fit: cover; }
+        Rectangle { background: Theme.bg.with-alpha(Theme.light ? 0.58 : 0.28); }
+    }
+    HorizontalLayout {
+        y: 12px;
+        height: 63px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        Rectangle {
+            width: 25%;
+            border-radius: root.glass ? 10px : 6px;
+            background: root.glass ? Theme.surface.with-alpha(0.55) : Theme.surface-2;
+            border-width: 1px;
+            border-color: root.glass ? Theme.bevel : Theme.line;
+            VerticalLayout {
+                alignment: center;
+                padding: 10px;
+                spacing: 6px;
+                for i in 4: Rectangle {
+                    height: 4px;
+                    width: i == 0 ? 100% : i == 1 ? 80% : 66%;
+                    border-radius: 2px;
+                    background: i == 0 ? Theme.text-1 : Theme.text-2.with-alpha(0.55);
+                }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: root.glass ? 10px : 6px;
+            background: root.glass ? Theme.surface.with-alpha(0.55) : Theme.surface-2;
+            border-width: 1px;
+            border-color: root.glass ? Theme.bevel : Theme.line;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                Rectangle {
+                    width: 43px;
+                    border-radius: root.glass ? 9px : 4px;
+                    background: @linear-gradient(125deg, Theme.accent, #7a64e5);
+                    Icon { name: "disc"; ink: #ffffffcc; size: 26px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    Rectangle { height: 5px; background: Theme.text-1; border-radius: 3px; }
+                    Rectangle { height: 4px; width: 74%; background: Theme.text-2; border-radius: 2px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 24px; height: 24px;
+                        border-radius: 12px;
+                        background: Theme.accent;
+                        Icon { name: "play"; size: 14px; ink: Theme.on-accent; }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        y: 81px;
+        padding-left: 16px;
+        padding-right: 16px;
+        height: 32px;
+        spacing: 8px;
+        Text { text: root.label; font-size: 15px; color: Theme.text-1; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+        Rectangle {
+            y: 6px;
+            width: 20px; height: 20px;
+            border-radius: 10px;
+            background: root.active ? Theme.accent : transparent;
+            border-width: root.active ? 0px : 1px;
+            border-color: Theme.text-3;
+            if root.active: Icon { name: "check"; size: 14px; ink: Theme.on-accent; }
+        }
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        background: touch.has-hover ? Theme.hover : transparent;
+        border-width: root.active ? 2px : 1px;
+        border-color: root.active ? Theme.accent : touch.has-hover ? Theme.text-3 : Theme.line-2;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component StylePicker inherits VerticalLayout {
+    callback changed(bool);
+    callback contrast(bool);
+    padding-left: 20px;
+    padding-right: 20px;
+    padding-top: 14px;
+    padding-bottom: 12px;
+    spacing: 14px;
+    HorizontalLayout {
+        spacing: 14px;
+        StyleCard { glass: false; clicked => { root.changed(false); } }
+        StyleCard { glass: true; clicked => { root.changed(true); } }
+    }
+    if Theme.glass: HorizontalLayout {
+        height: 38px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text { text: "Меньше прозрачности"; font-size: 14px; color: Theme.text-1; font-weight: 600; }
+            Text { text: "Более плотный фон под текстом и кнопками"; color: Theme.text-2; font-size: 12px; }
+        }
+        Toggle { y: 7px; on: Theme.dense ? 1 : 0; changed(v) => { root.contrast(v == 1); } }
+    }
+}
