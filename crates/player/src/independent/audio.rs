@@ -442,8 +442,10 @@ mod tests {
 
     #[tokio::test]
     async fn missing_local_file_stays_local_and_returns_the_original_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-tonearm-file.mp3");
         let track = TrackInfo {
-            uri: "file:///missing-tonearm-file.mp3".into(),
+            uri: url::Url::from_file_path(missing).unwrap().into(),
             title: "Озёра".into(),
             artists: "Свет".into(),
             duration_ms: 181_000,
